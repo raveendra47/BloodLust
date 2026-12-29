@@ -4,12 +4,21 @@ The extension hands downloads from your browser to BloodLust. It is tested with 
 Firefox 153. Chromium has to be at least version 121 and Firefox 128; the browsers built on them
 should work, too.
 
-It talks to BloodLust on this computer and to nobody else.
+It talks to BloodLust on this computer and to nobody else. See the [privacy policy](privacy.md).
 
 ## Install it
 
-Download `browser-extension.zip` from the [releases](https://github.com/yappologistic/BloodLust/releases)
-and unpack it into a folder that you keep.
+- **Chrome, Edge, Brave, Opera, Vivaldi:** install from the
+  [Chrome Web Store](https://chromewebstore.google.com/detail/bloodlust/<CWS_EXTENSION_ID>).
+- **Firefox:** install from
+  [Firefox Add-ons](https://addons.mozilla.org/firefox/addon/<AMO_SLUG>/).
+
+### Manual install (offline / developer builds)
+
+If you prefer not to use a browser store, download `browser-extension-chromium.zip` or
+`browser-extension-firefox.zip` from the
+[releases](https://github.com/yappologistic/BloodLust/releases) and unpack it into a folder that
+you keep.
 
 **Chromium and its relatives**
 
@@ -22,7 +31,8 @@ and unpack it into a folder that you keep.
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Press "Load Temporary Add-on" and choose `manifest.json` in the folder.
 
-Firefox forgets an extension that was loaded like this when it closes.
+Firefox forgets an extension that was loaded like this when it closes. Install from Firefox
+Add-ons to keep it permanently.
 
 ## Pair it
 

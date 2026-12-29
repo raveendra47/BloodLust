@@ -9,6 +9,9 @@
 .env
 .DS_Store
 __pycache__/
+/extension/all_code.txt
 
 # Pictures of a page that somebody just looked at.
 /*.png
+
+extension/dist/

@@ -10,7 +10,10 @@ use super::control::{filled, long, turned};
 use super::written::{What, field};
 use crate::app::State;
 
-/// Where the extension is, and how it gets into a browser.
+/// Store listings and manual installation fallback.
+const CHROME_STORE: &str =
+    "https://chromewebstore.google.com/detail/bloodlust/<CWS_EXTENSION_ID>";
+const FIREFOX_ADDONS: &str = "https://addons.mozilla.org/firefox/addon/<AMO_SLUG>/";
 const HOW: &str = "https://github.com/yappologistic/BloodLust/blob/main/docs/browser.md";
 
 pub(super) fn view(state: &State, look: &Look) -> Vec<El> {
@@ -55,17 +58,29 @@ fn pairing(settings: &Settings) -> String {
 
 fn steps(look: &Look) -> El {
     let steps = [
-        "1. Put the extension into your browser.",
+        "1. Install the extension from your browser's store.",
         "2. Copy the key, paste it into the settings of the extension and press Pair.",
     ];
     let steps = steps.map(|step| words(step, type_::BODY, look.theme.ink_soft));
-    let how = Button::quiet(look, "sanctum/how", "Get the extension")
+    let chrome = Button::quiet(look, "sanctum/chrome", "Chrome Web Store")
+        .with(Sign::Open)
+        .on_press(|state: &mut State, tx: &mut Tx| state.browse(CHROME_STORE, tx));
+    let firefox = Button::quiet(look, "sanctum/firefox", "Firefox Add-ons")
+        .with(Sign::Open)
+        .on_press(|state: &mut State, tx: &mut Tx| state.browse(FIREFOX_ADDONS, tx));
+    let manual = Button::quiet(look, "sanctum/how", "Manual install")
         .with(Sign::Open)
         .on_press(|state: &mut State, tx: &mut Tx| state.browse(HOW, tx));
     below(space::TIGHT)
         .py(space::SNUG)
         .children(steps)
-        .child(rune::row().ml(-space::GAP).child(how))
+        .child(
+            beside(space::GAP)
+                .ml(-space::GAP)
+                .child(chrome)
+                .child(firefox)
+                .child(manual),
+        )
 }
 
 fn key(state: &State, look: &Look) -> El {
