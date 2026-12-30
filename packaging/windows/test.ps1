@@ -25,6 +25,14 @@ function Test-App($folder, $more = @()) {
   if ($process.ExitCode -ne 0) { Fail "$app --self-test $more ended with $($process.ExitCode)" }
 }
 
+function Test-Bundled-Media($folder) {
+  foreach ($tool in @('ffmpeg.exe', 'ffprobe.exe', 'yt-dlp.exe')) {
+    if (-not (Test-Path (Join-Path $folder $tool))) {
+      Fail "$tool was not bundled in $folder"
+    }
+  }
+}
+
 # Windows gives a window program no console, so it has to find the one that it was started from.
 function Test-Words($app) {
   $piped = & $app --version | Out-String
@@ -92,6 +100,7 @@ $setup = (Get-Item "$Dist\BloodLust_*_x64-setup.exe").FullName
 
 Write-Output '== setup'
 Invoke-And-Wait $setup '/S'
+Test-Bundled-Media $user
 Test-App $user
 Test-App $user 'window'
 Test-Words "$user\bloodlust.exe"
@@ -104,6 +113,7 @@ if ($LASTEXITCODE -ne 0) { Fail 'the app does not end as it should' }
 
 Write-Output '== portable'
 Expand-Archive (Get-Item "$Dist\BloodLust_*_x64-portable.zip").FullName $portable
+Test-Bundled-Media $portable
 Test-App $portable
 $app = Start-Process "$portable\bloodlust.exe" '--background' -PassThru
 Start-Sleep 5
@@ -130,6 +140,7 @@ Test-Traces 'before' 'list password autostart approval name scheme entry shortcu
 # The uninstaller copies itself elsewhere and returns at once, unless told where it is.
 Invoke-And-Wait "$user\uninstall.exe" "/S _?=$user"
 if (Test-Path "$user\bloodlust.exe") { Fail 'the app is still there' }
+if (Test-Path "$user\ffmpeg.exe") { Fail 'ffmpeg.exe was left behind' }
 Test-Traces 'without the app' 'list password'
 
 Write-Output '== uninstall, and delete the list'

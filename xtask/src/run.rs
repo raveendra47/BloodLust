@@ -105,6 +105,7 @@ pub(crate) fn set_mode(path: &Path, mode: u32) -> Result {
 
 /// Windows has no such rights; its packages do not carry any.
 #[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "matches the unix signature")]
 pub(crate) fn set_mode(_: &Path, _: u32) -> Result {
     Ok(())
 }

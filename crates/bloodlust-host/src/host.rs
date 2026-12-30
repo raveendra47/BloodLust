@@ -1,7 +1,7 @@
 //! What the window's side of the core's work is done with.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex;
 
 use crate::http::{Http, Part, Reply};
+use crate::media;
 use crate::system::{self, Keyring};
 use crate::trouble::{Result, trouble, unwanted};
 use crate::veins::Veins;
@@ -28,6 +29,8 @@ pub struct Host {
     /// One call at a time, and the others wait without a thread: while the keyring asks the
     /// person, the disk needs those.
     keyring: Arc<Mutex<Keyring>>,
+    /// Where BloodLust keeps its data and optional helper tools.
+    data: Arc<PathBuf>,
     /// Always there until the drop, which takes it.
     runtime: Option<Runtime>,
 }
@@ -60,11 +63,18 @@ impl Host {
             patience: 30,
             trust_all: false,
         }));
-        let veins = Veins::start(runtime.handle().clone(), Arc::clone(&http), report);
+        let data_dir = Arc::new(data.to_path_buf());
+        let veins = Veins::start(
+            runtime.handle().clone(),
+            Arc::clone(&http),
+            Arc::clone(&data_dir),
+            report,
+        );
         Ok(Self {
             veins,
             http,
             keyring: Arc::new(Mutex::new(Keyring::open(data))),
+            data: data_dir,
             runtime: Some(runtime),
         })
     }
@@ -82,9 +92,17 @@ impl Host {
         };
         let http = Arc::clone(&self.http);
         let keyring = Arc::clone(&self.keyring);
+        let data = Arc::clone(&self.data);
         runtime.spawn(async move {
             let done = match call {
                 HostCall::Look { request } => look(&http, &request).await.map(HostReply::Answer),
+                HostCall::ProbeMedia { request } => {
+                    wait_for(move || {
+                        let found = media::probe(&request, Some(data.as_path()))?;
+                        Ok(found.map_or(HostReply::Done, HostReply::Media))
+                    })
+                    .await
+                }
                 HostCall::Text { request, limit } => {
                     fetch(&http, &request, limit)
                         .await

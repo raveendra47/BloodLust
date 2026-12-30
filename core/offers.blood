@@ -51,6 +51,10 @@ priv struct Candidate {
     turn: u32 = 0
     answer: Option<Answer> = .None
     qualities: Vec<Variant> = []
+    /// Selectable formats returned by `yt-dlp` for a web media page.
+    media: Vec<MediaFormat> = []
+    media_title: str = ""
+    probing_media: bool = false
     /// The file that has its place now.
     there: Option<Sight> = .None
 }
@@ -250,8 +254,18 @@ pub fn Engine.edit_draft(mut e: Engine, move edit: DraftEdit) {
             }
             e.refit(mut d)
         }
-        .Variant { key, variant } => for c in mut d.items {
-            if c.item.key == key && variant.to_u64() < c.item.variants.len() { c.item.variant = variant }
+        .Variant { key, variant } => {
+            let refit = false
+            for c in mut d.items {
+                if c.item.key == key && variant.to_u64() < c.item.variants.len() {
+                    c.item.variant = variant
+                    if !c.media.is_empty() && variant.to_u64() < c.media.len() {
+                        c.apply_media_variant()
+                        refit = true
+                    }
+                }
+            }
+            if refit { e.refit(mut d) }
         }
         .Folder(folder) => {
             d.folder = if folder is .Some(f) && !f.trim().is_empty() { .Some(f.trim().clone()) } else { .None }
@@ -291,6 +305,9 @@ priv fn Candidate.choose(mut c: Candidate, on: bool) {
 priv fn Candidate.look_again(mut c: Candidate) {
     c.item.fault = .None
     c.item.looking = true
+    c.probing_media = false
+    c.media = []
+    c.media_title = ""
     if !c.decided { c.item.chosen = true }
     c.look = .Wanted
 }
@@ -348,6 +365,11 @@ priv fn Engine.ask_qualities(mut e: Engine, d: DraftState, i: u64) {
     e.ask(.DraftList { key: d.items[i].item.key, turn: d.items[i].turn }, .Text { request, limit: QUALITIES_LIMIT })
 }
 
+priv fn Engine.ask_media(mut e: Engine, d: DraftState, i: u64) {
+    let request = e.draft_request(d, i)
+    e.ask(.DraftList { key: d.items[i].item.key, turn: d.items[i].turn }, .ProbeMedia { request })
+}
+
 /// The keyring has answered.
 pub fn Engine.draft_unlocked(mut e: Engine) {
     let .Some(d) = std.mem.replace(mut e.draft, .None) else { return }
@@ -361,15 +383,32 @@ pub fn Engine.draft_answered(mut e: Engine, key: u32, turn: u32, move reply: Hos
     if d.items.find_index({ c => c.item.key == key && c.turn == turn && c.look is .Busy }) is .Some(i) {
         match move reply {
             .Answer(a) => e.draft_looked(mut d, i, move a)
+            .Media(info) => {
+                d.items[i].probing_media = false
+                d.items[i].read_media(move info)
+                e.refit(mut d)
+            }
+            .Done => {
+                if d.items[i].probing_media {
+                    d.items[i].probing_media = false
+                    d.items[i].is_known(.Some(page_fault()), false)
+                } else {
+                    d.items[i].is_known(.None, true)
+                }
+            }
             .Text { answer, body } => {
                 d.items[i].read_qualities(try read_playlist(body, answer.url))
                 e.refit(mut d)
             }
             .Failed(trouble) => {
+                d.items[i].probing_media = false
                 let (fault, verdict) = judge(trouble, false)
                 d.items[i].is_known(.Some(fault), !(verdict is .Final))
             }
-            _ => d.items[i].is_known(.None, true)
+            _ => {
+                d.items[i].probing_media = false
+                d.items[i].is_known(.None, true)
+            }
         }
         d.dirty = true
     }
@@ -386,7 +425,10 @@ priv fn Candidate.is_known(mut c: Candidate, move fault: Option<Fault>, hope: bo
 }
 
 priv fn Engine.draft_looked(mut e: Engine, mut d: DraftState, i: u64, move a: Answer) {
-    if is_page(a, d.items[i].item.url) { return d.items[i].is_known(.Some(page_fault()), false) }
+    if is_page(a, d.items[i].item.url) {
+        d.items[i].probing_media = true
+        return e.ask_media(d, i)
+    }
     d.items[i].read_answer(move a)
     if d.items[i].item.kind is .Stream { return e.ask_qualities(d, i) }
     d.items[i].is_known(.None, true)
@@ -406,6 +448,31 @@ priv fn Candidate.read_answer(mut c: Candidate, move a: Answer) {
     c.item.size = a.size
     c.item.resumable = .Some(a.ranges)
     c.answer = .Some(move a)
+}
+
+priv fn Candidate.read_media(mut c: Candidate, move info: MediaInfo) {
+    if info.formats.is_empty() { return c.is_known(.Some(page_fault()), false) }
+    c.media_title = info.title
+    c.item.variants = [f.label.clone() for f in info.formats]
+    c.media = move info.formats
+    if c.item.variant.to_u64() >= c.media.len() { c.item.variant = 0 }
+    c.item.kind = .File
+    c.item.resumable = .Some(true)
+    c.answer = .None
+    c.apply_media_variant()
+    c.is_known(.None, true)
+}
+
+priv fn Candidate.apply_media_variant(mut c: Candidate) {
+    let i = c.item.variant.to_u64()
+    if i >= c.media.len() { return }
+    let f: view MediaFormat = c.media[i]
+    c.item.size = f.size
+    if !c.named {
+        let base = if c.media_title.is_empty() { "video" } else { c.media_title.clone() }
+        let full = if f.ext.is_empty() { base } else { "$base.${f.ext}" }
+        c.item.name = clean_name(full)
+    }
 }
 
 priv fn Candidate.read_qualities(mut c: Candidate, move read: Result<Playlist, NoPlaylist>) {
@@ -496,7 +563,12 @@ priv fn Engine.take_in(mut e: Engine, d: DraftState, i: u64, how: Duplicates, st
         let v: view Variant = c.qualities[c.item.variant.to_u64()]
         .Some(Joined { list: v.url.clone(), label: v.label.clone(), pieces: 0, length: 0, whole: 0 })
     }
+    let media: Option<MediaSpec> = if c.media.is_empty() { .None } else {
+        let f: view MediaFormat = c.media[c.item.variant.to_u64()]
+        .Some(MediaSpec { selector: f.selector.clone(), ext: f.ext.clone(), audio_only: f.audio_only })
+    }
     let is_stream = c.item.kind is .Stream
+    let is_media = media is .Some(_)
     e.list.add(Item {
         view: Download {
             id, kind: c.item.kind, name: if replace { c.item.name.clone() } else { e.free_name(c.item.folder, c.item.name, id) }, folder: c.item.folder.clone(),
@@ -506,15 +578,16 @@ priv fn Engine.take_in(mut e: Engine, d: DraftState, i: u64, how: Duplicates, st
         }
         same_as: if answer is .Some(a) { validator(a) } else { "" }
         stream
-        named: known || c.named || is_stream
+        media
+        named: known || c.named || is_stream || is_media
         given: !c.found.link.name.trim().is_empty()
-        placed: known || is_stream || d.folder is .Some(_) || d.category is .Some(_)
+        placed: known || is_stream || is_media || d.folder is .Some(_) || d.category is .Some(_)
         over: if replace { c.there } else { .None }
         // Whoever chose it in spite of the fault wants the page.
         page_ok: c.item.fault is .Some(f) && f.title == page_fault().title
         has_password: !password.is_empty()
         modified: if answer is .Some(a) { read_http_date(a.modified) ?? 0 } else { 0 }
-        looked: if known { e.now.ms } else { 0 }
+        looked: if known || is_media { e.now.ms } else { 0 }
     })
     .Some(id)
 }

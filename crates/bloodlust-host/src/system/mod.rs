@@ -45,6 +45,7 @@ pub(crate) fn call(call: HostCall) -> Result<HostReply> {
         }
         HostCall::Leave { after } => power::leave(after).map(|()| HostReply::Done),
         HostCall::Look { .. }
+        | HostCall::ProbeMedia { .. }
         | HostCall::Text { .. }
         | HostCall::Bytes { .. }
         | HostCall::Keep { .. }

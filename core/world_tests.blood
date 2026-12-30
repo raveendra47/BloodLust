@@ -424,6 +424,7 @@ pub fn World.answer(mut w: World, move call: HostCall) -> HostReply {
             if a.status >= 400 { return .Failed(trouble_with(.Status, .Some(a.clone()))) }
             .Answer(if wants_all(request, a) { Answer { status: 200, ranges: false, ..a } } else { a })
         }
+        .ProbeMedia { .. } => .Done
         .Text { request, .. } => {
             if w.is_unlucky() { return .Failed(trouble_with(.Silence, .None)) }
             let a = w.answer_of(request.url)
@@ -516,6 +517,7 @@ pub fn World.do_order(mut w: World, move order: VeinOrder) {
             w.reports.push(.Closed { flow })
         }
         .Limit { group, rate } => if rate == 0 { let _ = w.limits.remove(group) } else { w.limits.insert(group, rate) }
+        .DrawMedia { .. } => {}
         .Network { .. } => {}
     }
 }

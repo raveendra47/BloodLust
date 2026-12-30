@@ -9,6 +9,7 @@ pub mod awake;
 pub mod door;
 mod host;
 mod http;
+mod media;
 pub mod notify;
 pub mod sound;
 pub mod system;
