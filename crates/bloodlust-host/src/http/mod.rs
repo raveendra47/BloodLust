@@ -5,6 +5,7 @@
 mod address;
 mod body;
 mod dial;
+mod ftp;
 mod head;
 mod pool;
 mod proxy;
@@ -12,6 +13,7 @@ mod trust;
 mod wire;
 
 use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,6 +71,9 @@ pub(crate) enum Part {
     From(u64, Option<u64>),
 }
 
+/// A question under way. It is on the heap, because the threads here have small stacks.
+pub(crate) type Asking<'a> = Pin<Box<dyn Future<Output = Result<Reply>> + Send + 'a>>;
+
 pub(crate) struct Reply {
     pub(crate) answer: Answer,
     /// What came, when it is a part.
@@ -121,9 +126,22 @@ impl Http {
     }
 
     /// Asks, follows redirects, and gives back the last answer whatever its status.
-    pub(crate) async fn ask(&self, request: &Request, part: Part) -> Result<Reply> {
+    pub(crate) fn ask<'a>(&'a self, request: &'a Request, part: Part) -> Asking<'a> {
+        Box::pin(self.ask_within(request, part, |_| true))
+    }
+
+    /// The same, but a redirect to a place that is not `allowed` is not followed.
+    pub(crate) async fn ask_within(
+        &self,
+        request: &Request,
+        part: Part,
+        allowed: impl Fn(&Address) -> bool,
+    ) -> Result<Reply> {
         let net = Arc::clone(&lock(&self.net));
         let first = Address::parse(&request.url)?;
+        if first.is_ftp() {
+            return ftp::ask(&net, request, part, &first).await;
+        }
         let mut to = first.clone();
         for _ in 0..=MAX_REDIRECTS {
             let question = question(&net.network, request, part, &first, &to);
@@ -146,6 +164,10 @@ impl Http {
                 });
             }
             let next = to.join(&head.location)?;
+            if !allowed(&next) {
+                let detail = format!("{} is another site", next.as_str());
+                return Err(unwanted(TroubleKind::Redirect, detail, head.answer));
+            }
             if to.https()
                 && !next.https()
                 && next.host() == first.host()
@@ -309,7 +331,7 @@ fn question(
     let agent = agents.into_iter().flatten().find(|agent| !agent.is_empty());
     add("User-Agent", agent.map_or("", String::as_str));
     // Secrets are for the site they were given for, and never for the open after HTTPS.
-    let home = to.host() == first.host() && (to.https() || !first.https());
+    let home = to.is_home_of(first);
     // As browsers do it: a page read over HTTPS is nothing to be told in the open, and another host
     // learns only the site.
     if let Ok(page) = Address::parse(&request.referrer)

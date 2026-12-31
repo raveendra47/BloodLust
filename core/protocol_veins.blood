@@ -16,6 +16,12 @@ pub enum HostCall {
     /// `Bytes`. The host answers with `TroubleKind.Large` when there are more than
     /// `limit`.
     Bytes { request: Request, limit: u64 }
+    /// List the files in a zip without fetching it, for `Msg.LookInside`. The list is for the window,
+    /// so it stays there, and the answer is `Done`.
+    LookInside { number: u64, request: Request }
+    /// Find the links of a page to files with one of these endings, for `Msg.FindFiles`. It is answered
+    /// in the same way.
+    FindFiles { number: u64, request: Request, deep: bool, endings: Vec<str> }
     /// Free bytes of the disk that has this folder. Answered with `Space`.
     Space { folder: str }
     /// Put a file into the system's trash, if it is one of this length. Anything else in its place is

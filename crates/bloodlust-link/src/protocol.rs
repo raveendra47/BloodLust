@@ -31,6 +31,25 @@ pub enum Msg {
         start: Start,
     },
     CloseDraft,
+    /// List the files in the zip that the item `key` of the draft leads to. The window hears the
+    /// answer from the host, under this number.
+    LookInside {
+        number: u64,
+        key: u32,
+    },
+    /// Find the files that the page at the item `key` leads to, answered in the same way. With `deep`
+    /// also those of the pages that it leads to at its own site.
+    FindFiles {
+        number: u64,
+        key: u32,
+        deep: bool,
+    },
+    /// Put the files that were found on the page at the item `key` into the draft. Those of its own
+    /// host are asked for with the same login and headers.
+    OfferFound {
+        key: u32,
+        files: Vec<FoundFile>,
+    },
 
     /// Start or go on, also after a failure.
     Resume {
@@ -175,6 +194,15 @@ pub struct Offer {
     pub queue: Option<Id>,
     /// Only with `quiet`.
     pub start: Start,
+}
+
+/// A file that was found on a page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundFile {
+    pub url: String,
+    /// The page that leads to it, which may be one behind the first.
+    pub page: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -705,6 +733,10 @@ pub struct Downloads {
     /// Bytes a second for all of them, used while `limited`.
     pub limit: u64,
     pub limited: bool,
+    /// Bytes for all of them in `quota_hours`, or 0 for any number.
+    pub quota: u64,
+    /// Hours from the first byte on, 1 to 720.
+    pub quota_hours: u32,
     pub allocate: Allocate,
     /// Unfinished files end in `.part`.
     pub part_ending: bool,
@@ -775,6 +807,8 @@ pub struct Browser {
     pub key: String,
     /// Add what the browser sends without a question.
     pub quiet: bool,
+    /// Ask about it in a small window of its own.
+    pub small: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -901,6 +935,17 @@ pub enum HostCall {
     /// [`HostReply::Bytes`]. The host answers with [`TroubleKind::Large`] when there are more than
     /// `limit`.
     Bytes { request: Request, limit: u64 },
+    /// List the files in a zip without fetching it, for [`Msg::LookInside`]. The list is for the
+    /// window, so it stays there, and the answer is [`HostReply::Done`].
+    LookInside { number: u64, request: Request },
+    /// Find the links of a page to files with one of these endings, for [`Msg::FindFiles`]. It is
+    /// answered in the same way.
+    FindFiles {
+        number: u64,
+        request: Request,
+        deep: bool,
+        endings: Vec<String>,
+    },
     /// Free bytes of the disk that has this folder. Answered with [`HostReply::Space`].
     Space { folder: String },
     /// Put our own file into the system's trash. Another one that lies in its place by now stays:

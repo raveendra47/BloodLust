@@ -37,12 +37,27 @@ function fileName(path) {
 	}
 }
 
+/** Without what comes after the question mark, which is often new each time. */
+export const bare = (url) => url.split("?")[0];
+
+/**
+ * What a video plays that has `src` as its address. A page that puts the video together itself gives
+ * it an address that leads nowhere, and then it is one of the streams.
+ */
+export function behind(list, src) {
+	if (!hostOf(src)) return list.filter(({ kind }) => kind === "stream");
+	const known = list.find(({ url }) => url === src);
+	return [known ?? { url: src, kind: isPlaylist(src) ? "stream" : "video", size: null, name: fileName(new URL(src).pathname) }];
+}
+
+/** The title of the page says more than `master.m3u8`. */
+export const wish = ({ url, kind, name }, title) => ({ url, name: kind === "stream" ? title : name });
+
 /**
  * The list with one more, or the same list when nothing is new. Addresses that only differ after
  * the question mark are the same thing asked for once more, and the newest one works longest.
  */
 export function withFound(list, one) {
-	const bare = (url) => url.split("?")[0];
 	const at = list.findIndex((other) => bare(other.url) === bare(one.url));
 	if (at >= 0) return list[at].url === one.url ? list : list.with(at, one);
 	return list.length < MOST ? [...list, one] : list;

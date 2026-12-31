@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use bloodlust_art::{Around, Hand, Look};
 use bloodlust_host::door::Knock;
 use bloodlust_link::State as Core;
-use bloodlust_link::protocol::{Download, Event, Id, Msg, Pulse, Settings};
+use bloodlust_link::protocol::{Download, Event, Id, Msg, Omen, Pulse, Settings};
 use rune::{QuitReason, QuitResponse, TextEdit, Tx};
 
 use crate::args;
@@ -27,8 +27,10 @@ use crate::moves::Moves;
 use crate::offer::Form;
 use crate::pages::covens::Covens;
 use crate::pages::sanctum::{Choice, Sanctum};
+use crate::peek::Peek;
 use crate::seals::Seals;
 use crate::stir::{Passing, Stir};
+use crate::tag::Tag;
 use crate::toasts::Toasts;
 use crate::window;
 
@@ -127,10 +129,15 @@ pub(crate) struct State {
     pub(crate) sanctum: Sanctum,
     /// What is written in the dialog for new links, while it is open.
     pub(crate) form: Option<Form>,
+    /// What is behind the link in it.
+    pub(crate) peek: Option<Peek>,
+    /// How often somebody has looked behind a link.
+    pub(crate) peeks: u64,
     /// A queue that somebody wanted for the links in the dialog, and that is not there.
     pub(crate) missed: Option<String>,
     pub(crate) covens: Covens,
     pub(crate) familiar: Familiar,
+    pub(crate) tag: Tag,
     /// Of the watch that runs beside a countdown.
     pub(crate) hand: Hand,
     /// How wide the slot is that the open menu hangs under.
@@ -180,9 +187,12 @@ impl State {
             desk: Desk::default(),
             sanctum: Sanctum::default(),
             form: None,
+            peek: None,
+            peeks: 0,
             missed: None,
             covens: Covens::default(),
             familiar: Familiar::default(),
+            tag: Tag::default(),
             hand: Hand::default(),
             slot: 0.0,
             room: Cell::default(),
@@ -415,6 +425,7 @@ impl State {
             changed |= match incoming {
                 Incoming::Event(event) => {
                     stir.hear(&event);
+                    self.hear_for_tag(&event);
                     self.apply(event)
                 }
                 // At the end of a session the core may get to know of it first.
@@ -436,6 +447,14 @@ impl State {
                     self.keyring.answered(call);
                     false
                 }
+                Incoming::Inside(number, files) => {
+                    self.peeked(number, files);
+                    true
+                }
+                Incoming::Found(number, files) => {
+                    self.found_files(number, files);
+                    true
+                }
                 Incoming::Leave => {
                     tx.quit();
                     false
@@ -443,6 +462,7 @@ impl State {
             };
         }
         self.let_in();
+        self.tend_tag(tx);
         let toasts = if self.is_covered() {
             self.toasts.wait();
             (false, None)
@@ -484,6 +504,7 @@ impl State {
         let ids: Vec<Id> = changed.iter().map(|download| download.id).collect();
         let ends = ends(&self.core.downloads, &changed);
         self.moves.forget(&gone);
+        self.leaves(&gone);
         // Two microseconds for ten thousand of them.
         let before = self.list.shown().to_vec();
         self.list.remove(&gone);
@@ -512,6 +533,9 @@ impl State {
                 let now = Arc::clone(&self.core.pulse);
                 let units = self.units();
                 self.moves.pulse(&now, &self.core.downloads, units);
+                if now.running == 0 {
+                    self.desk.nothing_runs();
+                }
                 let other = (was.running, was.waiting) != (now.running, now.waiting);
                 if other {
                     self.stay_awake();
@@ -530,6 +554,11 @@ impl State {
                 let quiet = self.core.detail.as_ref().is_some_and(same);
                 self.core.apply(Event::Detail(detail));
                 !quiet
+            }
+            Event::Omen(Omen::Finished { id, name }) => {
+                let file = self.finished_after_all(id, &name);
+                self.tell_origins(file.into_iter().collect());
+                false
             }
             Event::Downloads { changed, gone } => {
                 // Menus and questions stay about what they were opened for.

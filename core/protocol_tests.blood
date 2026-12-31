@@ -50,7 +50,7 @@ test "every message is read as what it says" {
             names.insert(line_name(line))
         }
         // One of each: adding a message without a line here is a mistake.
-        assert names.len() == 37
+        assert names.len() == 40
     }
 }
 
@@ -89,7 +89,7 @@ test "an unknown or damaged message is refused, never taken for another one" {
     for line in ["", "null", "{}", "\"stop\"", "\"pause\"", "{\"pause\":{}}", "{\"pause\":{\"ids\":[-1]}}",
         "{\"pause\":{\"ids\":[1]},\"quit\":{}}", "\"quit\" \"quit\"", "{\"quit\":{}}", "{\"editDraft\":\"text\"}",
         "{\"editDraft\":{\"lookAgain\":true}}", "{\"editDownload\":{\"id\":1,\"change\":\"name\"}}", "{\"editDraft\":{\"connections\":4294967296}}",
-        "{\"acceptDraft\":{\"start\":\"Now\"}}", "{\"hello\":{\"appVersion\":\"1.0.0\"}}", "{\"host\":{\"id\":1,\"reply\":\"text\"}}",
+        "{\"lookInside\":{\"number\":1,\"key\":4294967296}}", "{\"acceptDraft\":{\"start\":\"Now\"}}", "{\"hello\":{\"appVersion\":\"1.0.0\"}}", "{\"host\":{\"id\":1,\"reply\":\"text\"}}",
         "{\"host\":{\"id\":1.5,\"reply\":\"done\"}}", "{\"vein\":\"closed\"}", "{\"vein\":{\"moved\":[{\"flow\":1}]}}",
         "{\"vein\":{\"ended\":{\"flow\":1,\"lane\":1,\"at\":0,\"end\":\"cut\"}}}"] {
         assert read_msg(line) is .None

@@ -1,9 +1,9 @@
-//! Files with links in them that were dropped on a window.
+//! Files with links in them: dropped on a window, opened, or written for later.
 
 use std::path::{Path, PathBuf};
 
-use bloodlust_link::protocol::{Tone, Via};
-use rune::Tx;
+use bloodlust_link::protocol::{Id, Tone, Via};
+use rune::{FileDialogOptions, FileDialogResult, Tx};
 
 use crate::app::State;
 use crate::window;
@@ -21,21 +21,99 @@ pub(crate) fn drop_files(_: &mut State, files: &[PathBuf], _: &mut Tx) {
     });
 }
 
-fn read(state: &mut State, written: Written) {
-    if !written.text.is_empty() {
+/// A person picks a file with links in it.
+pub(crate) fn open_links(_: &mut State, tx: &mut Tx) {
+    tx.open_file(
+        FileDialogOptions::new(),
+        |state: &mut State, answer: FileDialogResult, tx| match answer {
+            Ok(Some(path)) => drop_files(state, &[path], tx),
+            Ok(None) => {}
+            Err(error) => {
+                state.tell_unread(format!("Your system could not ask for a file: {error}."));
+            }
+        },
+    );
+}
+
+/// Writes the links of these downloads into a file that a person names.
+pub(crate) fn save_links(state: &State, ids: &[Id], tx: &mut Tx) {
+    let own = ids.iter().filter_map(|id| state.core.downloads.get(id));
+    let text = lines_of(own.map(|own| &*own.url));
+    if text.is_empty() {
+        return;
+    }
+    let mut options = FileDialogOptions::new().filter("Text", &["txt"]);
+    options.file_name = Some("links.txt".to_owned());
+    tx.save_file(
+        options,
+        move |state: &mut State, answer: FileDialogResult, _| {
+            let path = match answer {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(error) => {
+                    let hint = error.to_string();
+                    return state.tell(Tone::Bad, "The links could not be saved.", &hint);
+                }
+            };
+            std::thread::spawn(move || {
+                let saved = std::fs::write(&path, text);
+                window::update(move |state, _| match saved {
+                    Ok(()) => state.tell(Tone::Good, "The links are saved.", ""),
+                    Err(error) => {
+                        let hint = error.to_string();
+                        state.tell(Tone::Bad, "The links could not be saved.", &hint);
+                    }
+                });
+            });
+        },
+    );
+}
+
+/// One line for each. `[01-20]` in a link that is there means just that, and would be twenty links when
+/// it is read again.
+fn lines_of<'a>(links: impl Iterator<Item = &'a str>) -> String {
+    let line = |link: &str| {
+        let (kind, rest) = link.split_at(link.find("://").map_or(0, |at| at + 3));
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (server, path) = rest.split_at(end);
+        let marks = [("[", "%5B"), ("]", "%5D"), ("{", "%7B"), ("}", "%7D")];
+        let path = marks.iter().fold(path.to_owned(), |path, (mark, code)| {
+            path.replace(mark, code)
+        });
+        format!("{kind}{server}{path}\n")
+    };
+    links.map(line).collect()
+}
+
+pub(crate) fn read(state: &mut State, written: Written) {
+    let some = !written.text.is_empty();
+    if some {
         state.offer(Via::Drop, written.text.join("\n"));
     }
-    if let Some(problem) = written.problem {
-        state.tell(Tone::Bad, &problem, "");
+    match written.problem {
+        Some(problem) if some => state.tell(Tone::Bad, &problem, ""),
+        Some(problem) => state.tell_unread(problem),
+        None => {}
+    }
+}
+
+impl State {
+    /// Says why there is nothing of a file. Under a dialog nobody would see it, so that says it.
+    fn tell_unread(&mut self, problem: String) {
+        let small = self.is_asked_in_tag();
+        match &mut self.form {
+            Some(form) if !small => form.unread = Some(problem),
+            _ => self.tell(Tone::Bad, &problem, ""),
+        }
     }
 }
 
 /// What is written in some files.
 #[derive(Debug, Default, PartialEq)]
-struct Written {
-    text: Vec<String>,
+pub(crate) struct Written {
+    pub(crate) text: Vec<String>,
     /// Why there is nothing of one of them, in words. One notice is enough.
-    problem: Option<String>,
+    pub(crate) problem: Option<String>,
 }
 
 fn written_in(files: &[PathBuf]) -> Written {
@@ -124,6 +202,17 @@ mod tests {
         // One byte for each letter, as old programs do.
         let old = [LINK.as_bytes(), b" f\xfcr"].concat();
         assert!(of(&[("links.txt", &old)]).text[0].starts_with(LINK));
+    }
+
+    #[test]
+    fn saved_links_can_be_opened_again() {
+        let text = lines_of([LINK, "https://b.example.org/2"].into_iter());
+        assert_eq!(text, format!("{LINK}\nhttps://b.example.org/2\n"));
+        assert_eq!(of(&[("links.txt", text.as_bytes())]).text, [text]);
+        assert_eq!(lines_of([].into_iter()), "");
+        let odd = "https://[::1]:8080/a[01-02].zip?b={c,d}";
+        let right = "https://[::1]:8080/a%5B01-02%5D.zip?b=%7Bc,d%7D\n";
+        assert_eq!(lines_of([odd].into_iter()), right);
     }
 
     #[test]

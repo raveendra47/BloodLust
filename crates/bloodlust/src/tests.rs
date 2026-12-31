@@ -15,6 +15,7 @@ mod offer;
 mod places;
 mod rail;
 mod start;
+mod tag;
 mod written;
 
 use bloodlust_link::protocol::{Download, Event, Pulse, Status};
@@ -22,7 +23,7 @@ use rune::{Env, RenderTier, Runtime};
 
 use crate::app::State;
 use crate::list::Filter;
-use crate::scenes::Scene;
+use crate::scenes::{self, Scene};
 
 const FRAME: f64 = 1.0 / 60.0;
 
@@ -36,6 +37,13 @@ fn window(size: (f32, f32), scene: Scene) -> Runtime<State> {
     window.update(|state, _| (scene.1)(state));
     settle(&mut window);
     window
+}
+
+/// A link that the core has just made a question of.
+fn offered() -> Event {
+    let mut state = State::new();
+    (scenes::named("offer").1)(&mut state);
+    Event::Draft(state.core.draft.as_deref().cloned())
 }
 
 /// Lets everything come to its place. What is alive goes on for good.

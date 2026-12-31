@@ -360,7 +360,7 @@ pub fn clean_headers(headers: Vec<Header>) -> Vec<Header> {
 }
 
 priv fn Engine.set_url(mut e: Engine, id: u64, url: str) {
-    let .Some(address) = read_address(url) else { return e.notice(.Bad, "This is not a link.", "It has to start with http:// or https://.", .None) }
+    let .Some(address) = read_address(url) else { return e.notice(.Bad, "This is not a link.", "It has to start with http://, https:// or ftp://.", .None) }
     let going = if e.list.view(id) is .Some(item) { is_going(item.view.status) || item.view.status is .Failed } else { false }
     let bared = e.lead_to(id, address.url)
     if !address.user.is_empty() { e.edit_download(id, .Login { user: address.user, password: address.password }) } else if bared {

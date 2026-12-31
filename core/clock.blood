@@ -33,6 +33,7 @@ priv fn Engine.next_look(e: Engine) -> u64 {
     let next = std.i64.MAX
     for m in e.realm.marks { if m.stop_at is .Some(at) { next = std.num.min(next, at) } }
     for q in e.realm.queues { if next_start(q.schedule, e.now.ms, e.hello.utc_offset) is .Some(at) { next = std.num.min(next, at) } }
+    if e.quota_is_used() { next = std.num.min(next, e.quota_ends()) }
     if e.settings.system.check_updates { next = std.num.min(next, e.realm.asked_update + UPDATE_EVERY) }
     let end = if e.clock.countdown is .Some(_) { e.clock.ends } else { std.u64.MAX }
     if next == std.i64.MAX { return end }
@@ -92,14 +93,14 @@ priv fn Engine.run_queue(mut e: Engine, id: u64, running: bool) {
 
 /// Gives every free place to the next one that waits for it.
 pub fn Engine.fill_places(mut e: Engine) {
-    if e.leave_at is .Some(_) || !e.network_known() { return }
+    if e.leave_at is .Some(_) || !e.network_known() || e.quota_is_used() { return }
     e.fill(0, e.settings.downloads.at_once)
     for i in 0..e.realm.queues.len() { if e.realm.queues[i].running { e.fill(e.realm.queues[i].id, e.realm.queues[i].at_once) } }
 }
 
 priv fn Engine.fill(mut e: Engine, queue: u64, places: u32) {
     let taken = e.runs.count { r => r.queue == queue }
-    while taken < places.to_u64() && e.list.next_waiting(queue) is .Some(id) {
+    while taken < places.to_u64() && e.list.next_waiting(queue) is .Some(id) && !e.would_starve(id) {
         e.start_run(id, queue)
         taken += 1
     }

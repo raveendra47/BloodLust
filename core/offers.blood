@@ -124,6 +124,49 @@ pub fn Engine.offer(mut e: Engine, move o: Offer) {
     e.draft = .Some(move d)
 }
 
+/// The files that the page at the item `key` leads to.
+pub fn Engine.offer_found(mut e: Engine, key: u32, files: Vec<FoundFile>) {
+    let .Some(d) = std.mem.replace(mut e.draft, .None) else { return }
+    if d.items.find_index({ c => c.item.key == key }) is .Some(i) { e.add_found(mut d, i, files) }
+    e.draft = .Some(move d)
+}
+
+/// Whoever may see the page may load what is on it, but its secrets are for its own host.
+priv fn Engine.add_found(mut e: Engine, mut d: DraftState, i: u64, files: Vec<FoundFile>) {
+    let (page, from, late) = (d.items[i].item.url.clone(), d.items[i].found.clone(), d.items[i].late)
+    let there: Set<str> = Set.new()
+    for line in d.text.split("\n") { there.insert(line.trim().clone()) }
+    let lines: Vec<str> = [d.text.clone()]
+    let open: u64 = 0
+    for file in files {
+        let .Some(address) = read_address(file.url) else { continue }
+        let url = address.url.clone()
+        if there.contains(url) { continue }
+        // Its server is asked before anybody has looked at it, and would get the login in the open.
+        // The page may have been found over HTTPS only after a redirect.
+        if (is_opened(page, url) || is_opened(file.page, url)) && e.realm.site_of(url) is .Some(site) && !site.user.is_empty() {
+            open += 1
+            continue
+        }
+        if address.user.is_empty() && is_home(page, url) {
+            address.user = from.address.user.clone()
+            address.password = from.address.password.clone()
+        }
+        let headers = [h.clone() for h in from.link.headers if goes_along(h.name, page, url)]
+        lines.push(url.clone())
+        d.known.insert(url.clone(), Found { address, link: Link { url, name: "", page: file.page.clone(), headers } })
+    }
+    if open > 0 {
+        let words = if open == 1 { "1 file was" } else { "$open files were" }
+        e.notice(.Info, "$words left out.", "The login of the site would be sent without encryption.", .None)
+    }
+    d.text = std.text.join(lines, "\n")
+    let last = e.last_key
+    e.refill(mut d)
+    if !d.user.is_empty() { for c in mut d.items { if c.item.key > last { c.late = late || !is_home(page, c.item.url) } } }
+    d.touched(e.now.ns)
+}
+
 priv fn DraftState.touched(mut d: DraftState, now: u64) {
     d.dirty = true
     d.say_at = now
@@ -331,13 +374,14 @@ priv fn Candidate.look_again(mut c: Candidate) {
     c.look = .Wanted
 }
 
+/// The window hears of it after the downloads that have come of the question.
 pub fn Engine.close_draft(mut e: Engine) {
     if std.mem.replace(mut e.draft, .None) is .Some(d) {
         for c in d.items {
             if c.probe_id != 0 { e.say(.Vein(.CancelProbe { id: c.probe_id })) }
         }
     }
-    e.say(.Draft(.None))
+    e.dirty.closed = true
 }
 
 /// Asks the next servers, and tells the window what is new.
@@ -375,6 +419,14 @@ priv fn Engine.draft_request(e: Engine, d: DraftState, i: u64) -> Request {
     let c: view Candidate = d.items[i]
     let (user, password) = c.login(d)
     e.request(c.item.url, c.found.link.headers, c.found.link.page, user, password)
+}
+
+/// What is behind an item of the draft is asked for as the item itself: with the same login and the
+/// same headers.
+pub fn Engine.request_behind(e: Engine, key: u32) -> Option<Request> {
+    let .Some(d) = e.draft else { return .None }
+    let i = d.items.find_index({ c => c.item.key == key })?
+    .Some(e.draft_request(d, i))
 }
 
 /// The login that was in the link, or the one for all of them.

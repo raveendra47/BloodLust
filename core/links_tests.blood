@@ -6,7 +6,7 @@ priv fn typed(text: str) -> Links { find_links(text, { _ => .None }) }
 priv fn urls(text: str) -> Vec<str> { [a.url.clone() for a in typed(text).found] }
 
 test "links are found in any text" {
-    let rows: [(str, str); 21] = [
+    let rows: [(str, str); 22] = [
         ("https://a.org/x.zip", "https://a.org/x.zip"),
         ("Get it at https://a.org/x.zip, or (http://b.org/y_(1).zip).", "https://a.org/x.zip http://b.org/y_(1).zip"),
         ("<a href=\"https://a.org/x\">x</a> 'https://b.org/y'", "https://a.org/x https://b.org/y"),
@@ -18,7 +18,8 @@ test "links are found in any text" {
         ("HTTPS://A.org/X", "https://a.org/X"),
         ("example.org/file.tar.gz, example.org:8080/a/b.iso!", "https://example.org/file.tar.gz https://example.org:8080/a/b.iso"),
         ("and/or 1/2 e.g. a.b/ /home/me/a.zip C:\\dir\\a.zip me@a.org/x.zip v1.2/a.zip a..org/x.zip", ""),
-        ("ftp://a.org/x magnet:?xt=1 file:///etc/passwd javascript:alert(1)", ""),
+        ("ftp://a.org/x,ftp://me:word@a.org:2121/y sftp://a.org/x", "ftp://a.org/x ftp://a.org:2121/y"),
+        ("magnet:?xt=1 file:///etc/passwd javascript:alert(1)", ""),
         ("https://a.org/f[1-3].zip", "https://a.org/f1.zip https://a.org/f2.zip https://a.org/f3.zip"),
         ("(https://a.org/{x,y}/[08-09])", "https://a.org/x/08 https://a.org/x/09 https://a.org/y/08 https://a.org/y/09"),
         ("http://[::1]:80/x", "http://[::1]/x"),
@@ -37,7 +38,7 @@ test "a login in a link is taken out of it" {
     assert a == Address { url: "https://a.org:81/x@y?z=@", user: "me@x", password: "a:b" }
     let .Some(b) = read_address("a.org/x") else { return std.test.fail_msg("no address") }
     assert b.url == "https://a.org/x" && b.user.is_empty()
-    assert read_address("not a link at all") is .None && read_address("ftp://a.org/x") is .None && read_address("") is .None
+    assert read_address("not a link at all") is .None && read_address("sftp://a.org/x") is .None && read_address("") is .None
 }
 
 test "there is an end to the links" {

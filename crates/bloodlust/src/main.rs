@@ -22,6 +22,7 @@ mod menu;
 mod moves;
 mod offer;
 mod pages;
+mod peek;
 mod rail;
 #[cfg(any(test, feature = "snap"))]
 mod scenes;
@@ -30,6 +31,7 @@ mod self_test;
 mod sounds;
 mod start;
 mod stir;
+mod tag;
 #[cfg(test)]
 mod tests;
 mod title;
@@ -103,7 +105,7 @@ fn app(poll: fn(&mut State, f64, &mut Tx) -> bool) -> App<State> {
         families: bloodlust_art::type_::FAMILIES,
         #[cfg(feature = "snap")]
         scenes: scenes::ALL,
-        ..AppSpec::new("BloodLust", SIZE, State::new, view::view)
+        ..AppSpec::new(window::TITLE, SIZE, State::new, view::view)
     })
     .app_id("io.github.yappologistic.BloodLust")
     .titlebar(title::titlebar())
@@ -119,8 +121,11 @@ fn app(poll: fn(&mut State, f64, &mut Tx) -> bool) -> App<State> {
     // this returns, and the windows are hidden by then.
     .on_quit(|state, _| {
         window::leave();
+        state.desk.tray = None;
+        let files = state.last_files();
+        state.tell_origins(files);
+        state.desk.finish();
         state.desk = Desk::default();
-        drop(state.bridge.take());
     })
 }
 

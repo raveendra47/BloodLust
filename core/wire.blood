@@ -26,6 +26,9 @@ pub fn read_msg(line: str) -> Option<Msg> {
             start: read_start(n)?,
         })
         "acceptDraft" => .AcceptDraft(read_start(n)?)
+        "findFiles" => .FindFiles { number: whole_at(n, "number")?, key: small_at(n, "key")?, deep: bool_at(n, "deep")? }
+        "offerFound" => .OfferFound { key: small_at(n, "key")?, files: read_list(n.get("files")?, { x => read_found(x) })? }
+        "lookInside" => .LookInside { number: whole_at(n, "number")?, key: small_at(n, "key")? }
         "resume" => .Resume(ids_at(n)?)
         "pause" => .Pause(ids_at(n)?)
         "restart" => .Restart(ids_at(n)?)
@@ -205,6 +208,10 @@ priv fn read_media_format(n: std.json.DocNode) -> Option<MediaFormat> {
         size: whole_at(n, "size"),
         audio_only: bool_at(n, "audioOnly")?,
     })
+}
+
+priv fn read_found(n: std.json.DocNode) -> Option<FoundFile> {
+    .Some(FoundFile { url: str_at(n, "url")?, page: str_at(n, "page")? })
 }
 
 priv fn read_link(n: std.json.DocNode) -> Option<Link> {

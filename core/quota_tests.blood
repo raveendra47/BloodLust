@@ -1,0 +1,205 @@
+namespace bloodlust_core
+
+priv fn World.set_quota(mut w: World, quota: u64, hours: u32) {
+    let s = w.window.settings[0].clone()
+    s.downloads.quota = quota
+    s.downloads.quota_hours = hours
+    w.send(.SetSettings { value: s })
+}
+
+priv fn World.is_told(w: World) -> bool { w.window.notices.any { n => n.message == "The data limit is reached." } }
+
+priv fn counted_in(realm: str) -> u64 { try { read_realm(realm)?.counted } catch { Damaged {} => 0 } }
+
+test "with the data limit reached everything waits, and goes on by itself when its time is over" {
+    for seed in 0..10u64 {
+        let w = World.with(seed, Served { size: 3_000_000 })
+        w.gulp = 10_000
+        w.set_quota(300_000, 5)
+        let from = w.now.ms
+        w.send(.Offer { value: one_link(X) })
+        w.until("the limit") { w => w.is_told() }
+        assert w.shown(1).status is .Waiting
+        // Many small steps, and none of them brings it further.
+        w.until("nothing open") { w => w.e.runs.is_empty() }
+        let there = w.shown(1).done
+        w.send(.Resume { ids: [1] })
+        for _ in 0..60u64 { w.pass(60 * SECOND) }
+        // At most a minute each, so the time is not over yet.
+        for _ in 0..200u64 { let _ = w.step() }
+        assert w.shown(1).status is .Waiting && w.shown(1).done == there && there < 3_000_000 && w.flows.is_empty()
+        w.rest()
+        assert w.shown(1).status is .Finished && w.now.ms - from >= 5 * 3_600_000 && w.wrong == ""
+    }
+}
+
+test "the data limit holds after a start, and a higher one lets everything go on at once" {
+    for seed in 0..10u64 {
+        let w = World.with(seed, Served { size: 900_000 })
+        w.gulp = 10_000
+        w.set_quota(300_000, 720)
+        w.send(.Offer { value: one_link(X) })
+        w.until("the limit") { w => w.is_told() }
+        w.until("the count on the disk") { w => counted_in(w.saved_realm) >= 300_000 }
+        w.crash()
+        for _ in 0..500u64 { let _ = w.step() }
+        assert w.shown(1).status is .Waiting && w.flows.is_empty()
+        let from = w.now.ms
+        w.set_quota(0, 720)
+        w.until("the file") { w => w.shown(1).status is .Finished }
+        assert w.now.ms - from < 3_600_000 && w.wrong == ""
+    }
+}
+
+test "a file that has all its bytes gets its name, also when they were the last ones of the limit" {
+    for seed in 0..20u64 {
+        let w = World.with(seed, Served { size: 300_000 })
+        w.gulp = 10_000
+        w.set_quota(300_000, 5)
+        let from = w.now.ms
+        w.send(.Offer { value: one_link(X) })
+        w.until("the file") { w => w.shown(1).status is .Finished }
+        assert w.now.ms - from < 3_600_000 && w.e.realm.counted == 300_000 && w.wrong == ""
+    }
+}
+
+test "every byte of a stream counts, and with all pieces here it is put together" {
+    for seed in 0..20u64 {
+        let list = std.text.join(["#EXTINF:4,\n$n.ts" for n in 0..6u64], "\n")
+        let w = World.new(seed)
+        w.web.insert("https://a.org/s.m3u8", Served { size: 0, media: "application/x-mpegurl", body: "#EXTM3U\n$list\n#EXT-X-ENDLIST\n" })
+        for n in 0..6u64 { w.web.insert("https://a.org/$n.ts", Served { size: 50_000 }) }
+        w.open()
+        w.set_quota(400_000, 5)
+        let from = w.now.ms
+        w.send(.Offer { value: Offer { links: [Link { url: "https://a.org/s.m3u8", name: "", page: "", headers: [] }], ..one_link("") } })
+        // The limit is reached when only the rest of the work is left.
+        w.until("all pieces") { w => w.e.runs.any { r => r.is_whole() } }
+        assert w.e.realm.counted == 300_000
+        w.set_quota(300_000, 5)
+        w.until("the film") { w => w.shown(1).status is .Finished }
+        assert w.now.ms - from < 3_600_000 && w.wrong == ""
+    }
+}
+
+test "what was counted until the end is on the disk after it" {
+    for seed in 0..10u64 {
+        let w = World.with(seed, Served { size: 3_000_000 })
+        w.gulp = 10_000
+        w.set_quota(2_000_000, 720)
+        w.send(.Offer { value: one_link(X) })
+        w.until("some of it") { w => w.e.realm.counted > 200_000 }
+        w.quit()
+        assert counted_in(w.saved_realm) == w.e.realm.counted && w.wrong == ""
+    }
+}
+
+test "how long it takes is said in hours and minutes" {
+    assert wait_words(1) == "1 min" && wait_words(3_540_001) == "1 h" && wait_words(12_000_000) == "3 h 20 min"
+}
+
+test "a file without parts that is larger than the limit does not use it up again and again" {
+    for (tells_size, size, ends) in [(true, 900_000u64, false), (false, 900_000, false), (true, 250_000, true), (false, 250_000, true)] {
+        for seed in 0..10u64 {
+            let w = World.with(seed, Served { size, ranges: false, tells_size })
+            w.gulp = 10_000
+            // Something else has used some of it.
+            w.set_quota(300_000, 5)
+            let since = w.now.ms
+            w.e.realm.counted = 100_000
+            w.e.realm.counted_since = since
+            w.send(.Offer { value: one_link(X) })
+            w.rest()
+            assert w.is_told() && w.wrong == ""
+            if ends { assert w.shown(1).status is .Finished } else {
+                assert w.shown(1).fault == .Some(quota_fault())
+                // One that does not say how large it is has to have all of the limit once.
+                assert (w.e.realm.counted_since == since) == tells_size
+            }
+        }
+    }
+}
+
+test "nobody leaves the computer or keeps it awake while everything waits for the data limit" {
+    for seed in 0..10u64 {
+        let w = World.with(seed, Served { size: 900_000 })
+        w.gulp = 10_000
+        w.set_quota(300_000, 5)
+        let s = w.window.settings[0].clone()
+        s.downloads.after = .ShutDown
+        w.send(.SetSettings { value: s })
+        w.send(.Offer { value: one_link(X) })
+        w.until("the limit") { w => w.is_told() }
+        w.until("nothing open") { w => w.e.runs.is_empty() && w.e.pulse.due <= w.now.ns }
+        for _ in 0..50u64 { let _ = w.step() }
+        assert w.window.pulse is .Some(p) && p.running == 0 && p.waiting == 1
+        w.until("the file") { w => w.shown(1).status is .Finished || w.window.countdown is .Some(_) }
+        assert w.shown(1).status is .Finished
+        w.rest()
+        assert w.left.len() == 1 && w.wrong == ""
+    }
+}
+
+test "a clock that is set does not hold the downloads for longer than the limit lasts" {
+    for change in [-86_400_000i64, 86_400_000] {
+        let w = World.with(1, Served { size: 900_000 })
+        w.gulp = 10_000
+        w.set_quota(300_000, 24)
+        w.send(.Offer { value: one_link(X) })
+        w.until("the limit") { w => w.is_told() }
+        w.until("nothing open") { w => w.e.runs.is_empty() }
+        w.clock_says(w.now.ms + change)
+        // It looks at the clock once a minute.
+        let from = w.now.ns
+        w.until("another start") { w => w.e.runs.len() > 0 }
+        assert w.now.ns - from <= 61 * SECOND && w.wrong == ""
+    }
+}
+
+test "two files without parts do not take the limit from each other" {
+    for tells_size in [true, false] {
+        for seed in 0..10u64 {
+            let w = World.new(seed)
+            for n in 1..4u64 { w.web.insert("https://a.org/$n.bin", Served { size: 200_000, ranges: false, tells_size }) }
+            w.gulp = 10_000
+            w.open()
+            w.set_quota(300_000, 5)
+            let from = w.now.ms
+            for n in 1..4u64 { w.send(.Offer { value: one_link("https://a.org/$n.bin") }) }
+            w.rest()
+            assert [1u64, 2, 3].all({ id => w.shown(id).status is .Finished }) && w.wrong == ""
+            // One in each period, and the first may go by before it is known what they are.
+            assert w.now.ms - from < 5 * 5 * 3_600_000
+        }
+    }
+}
+
+test "small files without parts still come together" {
+    let w = World.new(1)
+    for n in 1..3u64 { w.web.insert("https://a.org/$n.bin", Served { size: 100_000, ranges: false }) }
+    w.gulp = 1_000
+    w.open()
+    w.set_quota(300_000, 5)
+    for n in 1..3u64 { w.send(.Offer { value: one_link("https://a.org/$n.bin") }) }
+    w.until("both") { w => w.lanes.len() == 2 }
+    w.rest()
+    assert w.wrong == ""
+}
+
+test "a locked piece that is a part of a file counts while it comes" {
+    for seed in 0..20u64 {
+        let w = World.new(seed)
+        let list = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:400000@1000000\nall.ts\n#EXT-X-ENDLIST\n"
+        w.web.insert("https://a.org/s.m3u8", Served { size: 0, media: "application/x-mpegurl", body: list })
+        w.web.insert("https://a.org/key", Served { size: 16 })
+        w.web.insert("https://a.org/all.ts", Served { size: 2_000_000 })
+        w.gulp = 10_000
+        w.open()
+        w.set_quota(900_000, 5)
+        w.send(.Offer { value: one_link("https://a.org/s.m3u8") })
+        w.until("some of it") { w => w.e.realm.counted > 100_000 }
+        assert w.e.realm.counted < 400_000
+        w.until("the film") { w => w.shown(1).status is .Finished }
+        assert w.e.realm.counted == 400_000 && w.wrong == ""
+    }
+}

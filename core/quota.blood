@@ -1,0 +1,98 @@
+/// So many bytes in so many hours, for whoever pays for each of them.
+namespace bloodlust_core
+
+priv const QUOTA_HOUR: i64 = 3_600_000
+/// What was counted since the last line on the disk is lost in a crash.
+priv const SAVE_COUNT: u64 = 60 * SECOND
+
+@derive(Copy)
+pub struct QuotaState {
+    /// When to save the count again.
+    pub save_at: u64 = 0
+    /// A person knows that nothing is left.
+    pub told: bool = false
+}
+
+/// When all of it may be used again.
+pub fn Engine.quota_ends(e: Engine) -> i64 { e.realm.counted_since + e.settings.downloads.quota_hours.to_i64() * QUOTA_HOUR }
+
+/// Whether the time of the count is still going on. A clock that was set back must not hold it for years.
+priv fn Engine.quota_counts(e: Engine) -> bool { e.now.ms >= e.realm.counted_since && e.now.ms < e.quota_ends() }
+
+pub fn Engine.quota_is_used(e: Engine) -> bool {
+    let quota = e.settings.downloads.quota
+    quota > 0 && e.realm.counted >= quota && e.quota_counts()
+}
+
+/// Bytes have come. The first one after the last count begins a new one.
+pub fn Engine.count_quota(mut e: Engine, bytes: u64) {
+    if e.settings.downloads.quota == 0 { return }
+    if !e.quota_counts() {
+        e.realm.counted = 0
+        e.realm.counted_since = e.now.ms
+    }
+    e.realm.counted += bytes
+    if e.now.ns < e.quota.save_at { return }
+    e.quota.save_at = e.now.ns + SAVE_COUNT
+    e.saving_realm.wanted = true
+}
+
+/// With nothing left, all that fetch wait. A file that has all its bytes gets its name in any case.
+pub fn Engine.keep_quota(mut e: Engine) {
+    if !e.quota_is_used() {
+        e.quota.told = false
+        return
+    }
+    for id in [r.id for r in e.runs if r.goal is .None && !r.is_whole()] {
+        let .Some(item) = e.list.view(id) else { continue }
+        if !(item.view.status is .Preparing || item.view.status is .Running) { continue }
+        if e.run_of(id) is .Some(i) && e.never_fits(item, e.runs[i]) { e.fail(i, quota_fault()) } else { e.put_back(id) }
+    }
+    if e.quota.told { return }
+    e.quota.told = true
+    e.saving_realm.wanted = true
+    // It has to wake up when the time is over.
+    e.clock.due = 0
+    e.tell_quota()
+}
+
+/// Whether it would begin with the first byte each time, and use all of the limit for nothing. One
+/// that does not say how large it is may still fit when nothing else takes a share.
+priv fn Engine.never_fits(e: Engine, item: Item, r: Run) -> bool {
+    let quota = e.settings.downloads.quota
+    item.view.resumable == .Some(false) && if item.view.size is .Some(size) { size > quota } else { r.plan.here() >= quota }
+}
+
+/// Whether this one and those that run take the limit from each other. Files that begin with the first
+/// byte each time would do that in every period, and none of them would ever end.
+pub fn Engine.would_starve(e: Engine, id: u64) -> bool {
+    let own = e.needs_at_once(id)
+    let others: u64 = 0
+    for r in e.runs { if r.goal is .None { others += e.needs_at_once(r.id) } }
+    own > 0 && others > 0 && own + others > e.settings.downloads.quota
+}
+
+/// How much of the limit a file has to get in one go. One of unknown size may need all of it.
+priv fn Engine.needs_at_once(e: Engine, id: u64) -> u64 {
+    let quota = e.settings.downloads.quota
+    if e.list.view(id) is .Some(item) && item.view.resumable == .Some(false) { std.num.min(item.view.size ?? quota, quota) } else { 0 }
+}
+
+/// Whether all its bytes are here, and only the rest of the work is left.
+pub fn Run.is_whole(r: Run) -> bool {
+    r.phase is .Fetch && if r.stream is .Some(s) { s.is_whole() } else if r.media is .Some(m) { m.finished } else { r.plan.is_whole() }
+}
+
+/// Whoever starts something learns why it waits.
+pub fn Engine.tell_quota(mut e: Engine) {
+    if !e.quota_is_used() { return }
+    let left = wait_words(e.quota_ends() - e.now.ms)
+    e.notice(.Info, "The data limit is reached.", "Downloads go on in $left. The limit is in the settings.", .None)
+}
+
+/// `40 min` or `3 h 20 min`, and never less than what is left.
+pub fn wait_words(ms: i64) -> str {
+    let minutes = (ms + 59_999) / 60_000
+    let (hours, rest) = (minutes / 60, minutes % 60)
+    if hours == 0 { "$rest min" } else if rest == 0 { "$hours h" } else { "$hours h $rest min" }
+}

@@ -93,6 +93,11 @@ pub fn StreamRun.guess(s: StreamRun) -> Option<u64> {
     .Some(std.num.max((s.whole_pieces().to_f64() / share).to_u64(), s.here()))
 }
 
+/// Whether nothing has to come any more.
+pub fn StreamRun.is_whole(s: StreamRun) -> bool {
+    !s.pieces.is_empty() && s.joined + s.ready.len() + s.coming.count({ c => c.full }) == s.pieces.len()
+}
+
 pub fn StreamRun.lanes(s: StreamRun) -> u64 { s.coming.count { c => c.flowing } }
 
 pub fn StreamRun.whole(s: StreamRun) -> Option<u64> { if s.expected == 0 { .None } else { .Some(s.expected) } }
@@ -413,12 +418,15 @@ pub fn Engine.piece_began(mut e: Engine, i: u64, flow: u64) {
     e.with_stream(i) { mut s => for c in mut s.coming { if c.flow == flow { c.flowing = true } } }
 }
 
+/// How many bytes of it are here. With a cipher `at` is what was written, without one a place at the server.
+priv fn Piece.here(p: Piece, at: u64) -> u64 { if p.key is .Some(_) { at } else { at.saturating_sub(p.from) } }
+
 /// Answers how many bytes are new.
 pub fn Engine.piece_moved(mut e: Engine, i: u64, flow: u64, at: u64) -> u64 {
     let more: u64 = 0
     e.with_stream(i) { mut s =>
         if s.coming.find_index({ c => c.flow == flow }) is .Some(n) {
-            let bytes = at.saturating_sub(s.pieces[s.coming[n].piece].from)
+            let bytes = s.pieces[s.coming[n].piece].here(at)
             more = bytes.saturating_sub(s.coming[n].bytes)
             s.coming[n].bytes += more
         }
@@ -428,18 +436,22 @@ pub fn Engine.piece_moved(mut e: Engine, i: u64, flow: u64, at: u64) -> u64 {
 
 pub fn Engine.piece_ended(mut e: Engine, i: u64, flow: u64, at: u64, move end: End) {
     let length: Option<u64> = .None
+    let more: u64 = 0
     e.with_stream(i) { mut s =>
         if s.coming.find_index({ c => c.flow == flow }) is .Some(n) {
             s.coming[n].flowing = false
+            let p: view Piece = s.pieces[s.coming[n].piece]
+            let bytes = p.here(at)
+            more = bytes.saturating_sub(s.coming[n].bytes)
             if end is .Full {
-                let p: view Piece = s.pieces[s.coming[n].piece]
-                // With a cipher it is what was written, without one a place at the server.
-                s.coming[n].bytes = if p.key is .Some(_) { at } else { at.saturating_sub(p.from) }
+                s.coming[n].bytes = bytes
                 s.coming[n].full = true
                 length = .Some(s.coming[n].bytes)
             }
         }
     }
+    // Those since the last report, however it has ended.
+    e.count(i, 0, more)
     // Somebody has closed all of them already.
     if e.runs[i].goal is .Some(_) { return }
     e.say(.Vein(.Close { flow, length }))

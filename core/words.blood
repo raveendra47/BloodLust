@@ -43,7 +43,7 @@ pub fn no_part_fault() -> Fault {
 
 priv fn judge_kind(kind: TroubleKind) -> (Fault, Verdict) {
     match kind {
-        .Address => (fault(.Link, "This address cannot be used", "It has to start with http:// or https:// and name a server. Check the link."), .Final)
+        .Address => (fault(.Link, "This address cannot be used", "It has to start with http://, https:// or ftp:// and name a server. Check the link."), .Final)
         .Name => (fault(.Network, "The server was not found", "Check your connection to the internet, and the spelling of the address."), .Again { wait: 0 })
         .Refused => (fault(.Network, "The server does not accept connections", "It may be down for a while. BloodLust tries again."), .Again { wait: 0 })
         .Cut => (fault(.Network, "The connection was cut", "BloodLust goes on from where it was."), .Again { wait: 0 })
@@ -122,6 +122,10 @@ pub fn space_fault(needed: str, free: str) -> Fault {
     let f = fault(.Disk, "There is not enough room", "Make room, or choose another folder, then go on.")
     f.detail = "$needed needed, $free free"
     f
+}
+
+pub fn quota_fault() -> Fault {
+    fault(.Unsupported, "The data limit is too small for this file", "The server only sends it from the beginning, so it cannot go on later. Raise the limit in the settings, then start it again.")
 }
 
 /// 1 234 567 890 bytes as "1.23 GB".

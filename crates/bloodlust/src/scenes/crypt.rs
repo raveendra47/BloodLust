@@ -9,7 +9,7 @@ use crate::list::select::Reach;
 
 const HOUR: i64 = 3_600_000;
 
-/// Name, category, millions of bytes, and how many hours ago it was done.
+/// Name, category, millions of bytes, and how many hours before the end of today it was done.
 const BURIED: [(&str, u64, u64, i64); 14] = [
     ("the-vampyre-polidori-1819.pdf", 6, 14, 1),
     ("field-recordings-owls-and-bats.zip", 1, 640, 2),
@@ -28,11 +28,12 @@ const BURIED: [(&str, u64, u64, i64); 14] = [
 ];
 
 fn bury(state: &mut State, buried: impl Iterator<Item = (String, u64, u64, i64)>) {
-    let now = figures::now();
+    // From now on back, the days would have other files in them at each hour.
+    let night = figures::next_day(figures::now());
     let changed = (100..)
         .zip(buried)
         .map(|(id, (name, category, size, hours))| Download {
-            finished: now - hours * HOUR,
+            finished: night - hours * HOUR,
             ..download(id, &name, category, Status::Finished, size * MB, 100)
         })
         .collect();

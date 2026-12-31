@@ -27,6 +27,15 @@ pub enum Msg {
     /// Add what is chosen in the draft, and close it.
     AcceptDraft { start: Start }
     CloseDraft
+    /// List the files in the zip that the item `key` of the draft leads to. The window hears the
+    /// answer from the host, under this number.
+    LookInside { number: u64, key: u32 }
+    /// Find the files that the page at the item `key` leads to, answered in the same way. With `deep`
+    /// also those of the pages that it leads to at its own site.
+    FindFiles { number: u64, key: u32, deep: bool }
+    /// Put the files that were found on the page at the item `key` into the draft. Those of its own
+    /// host are asked for with the same login and headers.
+    OfferFound { key: u32, files: Vec<FoundFile> }
 
     /// Start or go on, also after a failure.
     Resume { ids: Vec<u64> }
@@ -145,6 +154,15 @@ pub struct Offer {
     pub queue: Option<u64>
     /// Only with `quiet`.
     pub start: Start
+}
+
+/// A file that was found on a page.
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(rename_all: "camelCase")
+pub struct FoundFile {
+    pub url: str
+    /// The page that leads to it, which may be one behind the first.
+    pub page: str
 }
 
 @derive(std.Json, std.Eq, std.Show)

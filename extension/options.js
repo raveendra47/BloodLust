@@ -12,6 +12,7 @@ const keep = (values) => api.storage.local.set(values);
 at("#key").value = settings.key;
 at("#port").value = settings.port;
 at("#takes").checked = settings.takes;
+at("#bar").checked = settings.bar;
 at("#smallest").value = settings.smallest / MEGABYTE;
 at("#endings").value = settings.endings.join(", ");
 at("#spared").value = settings.spared.join("\n");
@@ -26,6 +27,7 @@ at("form").onsubmit = async (event) => {
 	await tryKey({ key, port });
 };
 at("#takes").onchange = ({ target }) => keep({ takes: target.checked });
+at("#bar").onchange = ({ target }) => keep({ bar: target.checked });
 at("#hold").onchange = ({ target }) => keep({ hold: target.value });
 at("#smallest").onchange = ({ target }) => {
 	// Empty, or no number at all, is no limit.

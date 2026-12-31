@@ -1,5 +1,5 @@
 import { Door, inWords } from "./lib/door.js";
-import { Found } from "./lib/found.js";
+import { Found, wish } from "./lib/found.js";
 import { withSecrets } from "./lib/links.js";
 import { hostOf } from "./lib/rules.js";
 import { load } from "./lib/settings.js";
@@ -75,9 +75,7 @@ function foundRow(one) {
 	take.onclick = async () => {
 		take.disabled = true;
 		const storeId = await storeOf(api, tab);
-		// The title of the page says more than `master.m3u8`.
-		const wish = { url: one.url, name: one.kind === "stream" ? tab.title : one.name };
-		const links = await withSecrets(api, [wish], { page: tab.url, storeId });
+		const links = await withSecrets(api, [wish(one, tab.title)], { page: tab.url, storeId });
 		const sent = await attempt(() => door.offer(links));
 		take.disabled = sent;
 		take.textContent = sent ? "Sent" : "Download";

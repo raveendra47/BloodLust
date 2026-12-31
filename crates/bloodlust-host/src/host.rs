@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use bloodlust_link::protocol::{
-    Answer, HostCall, HostReply, Network, Proxy, ProxyMode, Request, TroubleKind, VeinOrder,
-    VeinReport,
+    Answer, FoundFile, HostCall, HostReply, Network, Proxy, ProxyMode, Request, TroubleKind,
+    VeinOrder, VeinReport,
 };
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex;
 
+use crate::grab;
 use crate::http::{Http, Part, Reply};
+use crate::inside::{self, Inside};
 use crate::lock;
 use crate::media::{self, MediaStop};
 use crate::system::{self, Keyring};
@@ -152,6 +154,47 @@ impl Host {
                 other => wait_for(move || system::call(other)).await,
             };
             reply(done.unwrap_or_else(HostReply::Failed));
+        });
+    }
+
+    /// Lists the files in the zip at this address and returns at once. `reply` hears of it as in
+    /// [`Self::call`], and of nothing when the server or the file does not allow it.
+    pub fn look_inside(
+        &self,
+        request: Request,
+        reply: impl FnOnce(Option<Vec<Inside>>) + Send + 'static,
+    ) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let http = Arc::clone(&self.http);
+        runtime.spawn(async move {
+            let found = async {
+                let size = look(&http, &request).await?.size.unwrap_or(0);
+                inside::list(&http, &request, size).await
+            };
+            reply(found.await.ok());
+        });
+    }
+
+    /// Finds the files that a page leads to and returns at once. With `deep` also those of the pages
+    /// that it leads to at its own site, as long as somebody waits: before each `is_wanted` is asked.
+    /// `reply` hears of it as in [`Self::call`], and of nothing when the page cannot be read.
+    pub fn find_files(
+        &self,
+        request: Request,
+        deep: bool,
+        is_file: impl Fn(&str) -> bool + Send + Sync + 'static,
+        is_wanted: impl Fn() -> bool + Send + Sync + 'static,
+        reply: impl FnOnce(Option<Vec<FoundFile>>) + Send + 'static,
+    ) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let http = Arc::clone(&self.http);
+        runtime.spawn(async move {
+            let found = grab::find(&http, &request, deep, is_file, is_wanted).await;
+            reply(found.ok());
         });
     }
 }

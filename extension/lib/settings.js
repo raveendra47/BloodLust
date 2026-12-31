@@ -11,6 +11,8 @@ export const DEFAULTS = Object.freeze({
 	smallest: 1_000_000,
 	/** Only files that end like this, or all of them when there are none. */
 	endings: [],
+	/** Lay a bar over videos that play. */
+	bar: false,
 	/** Sites whose downloads stay with the browser. */
 	spared: [],
 	/** The browser keeps a download while this key is held: altKey, ctrlKey, shiftKey or "". */

@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use bloodlust_host::system::to_the_top;
 use rune::prefs::Prefs;
-use rune::{App, AppHandle, Tx, WindowPlacement};
+use rune::{App, AppHandle, Display, Tx, WindowPlacement, displays};
 
 use crate::app::State;
 use crate::start;
@@ -15,11 +16,16 @@ use crate::start;
 /// There is one window, and it is asked for from the tray, the door and the command line.
 static HANDLE: OnceLock<AppHandle<State>> = OnceLock::new();
 
+/// What the window is called.
+pub(crate) const TITLE: &str = "BloodLust";
+
 /// Beside the core's own files.
 const FILE: &str = "window.json";
 const PLACE: &str = "place";
 /// Where the small window is, in points.
 const FAMILIAR: &str = "familiar";
+/// Where the one about a download is.
+const TAG: &str = "tag";
 /// Whether the first start is over.
 const MET: &str = "met";
 
@@ -27,6 +33,7 @@ thread_local! {
     /// Where the window is now. A window has one thread.
     static LAST: Cell<Option<WindowPlacement>> = const { Cell::new(None) };
     static FAMILIAR_LAST: Cell<Option<[f64; 2]>> = const { Cell::new(None) };
+    static TAG_LAST: Cell<Option<[f64; 2]>> = const { Cell::new(None) };
 }
 
 /// Remembers the way to the window of this app.
@@ -39,6 +46,7 @@ pub(crate) fn known(app: App<State>) -> App<State> {
 pub(crate) fn show() {
     if let Some(handle) = HANDLE.get() {
         handle.open();
+        to_the_top(TITLE);
     }
 }
 
@@ -107,28 +115,75 @@ pub(crate) fn leave() {
     if let Some(placement) = LAST.take() {
         keep(data, &placement);
     }
-    if let Some(at) = FAMILIAR_LAST.get() {
-        let _ = Prefs::at(data.join(FILE)).set(FAMILIAR, &at);
+    for (name, last) in [(FAMILIAR, &FAMILIAR_LAST), (TAG, &TAG_LAST)] {
+        if let Some(at) = last.get() {
+            let _ = Prefs::at(data.join(FILE)).set(name, &at);
+        }
     }
 }
 
 /// Remembers where the small window is.
 pub(crate) fn note_familiar(placement: &WindowPlacement) {
+    FAMILIAR_LAST.set(Some(point_of(placement)));
+}
+
+/// Remembers where the one about a download is.
+pub(crate) fn note_tag(placement: &WindowPlacement) {
+    TAG_LAST.set(Some(point_of(placement)));
+}
+
+fn point_of(placement: &WindowPlacement) -> [f64; 2] {
     let point = |at: i32| f64::from(at) / placement.scale;
-    FAMILIAR_LAST.set(Some([
-        point(placement.position.0),
-        point(placement.position.1),
-    ]));
+    [point(placement.position.0), point(placement.position.1)]
 }
 
 /// Where the small window was the last time.
 pub(crate) fn place_of_familiar() -> Option<(f64, f64)> {
+    last_place(FAMILIAR, FAMILIAR_LAST.get())
+}
+
+/// Where the one about a download was the last time.
+pub(crate) fn place_of_tag() -> Option<(f64, f64)> {
+    last_place(TAG, TAG_LAST.get())
+}
+
+fn last_place(name: &str, last: Option<[f64; 2]>) -> Option<(f64, f64)> {
     let saved = || {
         let folders = start::folders_of_window()?;
-        Prefs::at(folders.data.join(FILE)).get(FAMILIAR)
+        Prefs::at(folders.data.join(FILE)).get(name)
     };
-    let [x, y] = FAMILIAR_LAST.get().or_else(saved)?;
-    Some((x, y))
+    let [x, y] = last.or_else(saved)?;
+    let screens = displays();
+    let is_there = is_on_screen((x, y), &screens) && (!cfg!(windows) || fits_all((x, y), &screens));
+    is_there.then_some((x, y))
+}
+
+/// Whether it can be seen with the scale of any of them. Windows opens a window with one that may not
+/// be that of the screen where it belongs.
+fn fits_all((x, y): (f64, f64), screens: &[Display]) -> bool {
+    screens.iter().all(|one| {
+        let as_if = |screen: &Display| Display {
+            scale: one.scale,
+            ..screen.clone()
+        };
+        let screens: Vec<_> = screens.iter().map(as_if).collect();
+        is_on_screen((x, y), &screens)
+    })
+}
+
+/// Whether the upper left of a small window can be seen there. A screen may have gone since. The
+/// place says nothing about its scale, so any screen that fits will do.
+fn is_on_screen((x, y): (f64, f64), screens: &[Display]) -> bool {
+    const GRIP: f64 = 40.0;
+    let within = |at: f64, start: i32, length: u32, scale: f64| {
+        let start = f64::from(start) / scale;
+        at + GRIP > start && at + GRIP < start + f64::from(length) / scale
+    };
+    let mut fitting = screens.iter().filter(|screen| {
+        within(x, screen.position.0, screen.size.0, screen.scale)
+            && within(y, screen.position.1, screen.size.1, screen.scale)
+    });
+    screens.is_empty() || fitting.next().is_some()
 }
 
 /// Whether nobody has used the program with this data yet.
@@ -228,6 +283,30 @@ mod tests {
             ..some()
         });
         assert_eq!(LAST.take(), Some(some()));
+    }
+
+    #[test]
+    fn a_small_window_does_not_come_back_on_a_screen_that_is_gone() {
+        let screen = |x: i32, scale: f64| Display {
+            id: None,
+            name: None,
+            position: (x, 0),
+            size: (1920, 1080),
+            scale,
+            primary: x == 0,
+        };
+        let both = [screen(0, 1.0), screen(1920, 1.0)];
+        assert!(is_on_screen((2400.0, 300.0), &both));
+        assert!(!is_on_screen((2400.0, 300.0), &both[..1]));
+        assert!(is_on_screen((-10.0, -10.0), &both));
+        // Where windows go that are hidden.
+        assert!(!is_on_screen((-32_000.0, -32_000.0), &both));
+        assert!(!is_on_screen((1200.0, 100.0), &[screen(0, 2.0)]));
+        let mixed = [screen(0, 2.0), screen(1920, 1.0)];
+        assert!(is_on_screen((2400.0, 300.0), &mixed) && !fits_all((2400.0, 300.0), &mixed));
+        assert!(fits_all((1000.0, 100.0), &mixed) && fits_all((2400.0, 300.0), &both));
+        // Not every system says what screens there are.
+        assert!(is_on_screen((5.0, 5.0), &[]));
     }
 
     #[test]

@@ -203,6 +203,8 @@ pub fn Engine.hear_vein(mut e: Engine, move r: VeinReport) {
             let more = e.runs[i].plan.ended(lane, at, end is .Full)
             e.count(i, lane, more)
             e.runs[i].lanes.retain { l => l.lane != lane }
+            // All of the file is less than it was said to be. The rest would be its beginning once more.
+            if end is .Full && e.runs[i].phase is .Fetch && e.runs[i].goal is .None && e.starts_over(i) && !e.runs[i].plan.is_whole() { return e.fail(i, changed_fault()) }
             if end is .Failed(trouble) && e.runs[i].phase is .Fetch { e.lane_failed(i, trouble) } else { e.go_on(i) }
         }
         .Closed { flow } => {
@@ -332,6 +334,7 @@ pub fn Engine.count(mut e: Engine, i: u64, lane: u64, bytes: u64) {
     if bytes == 0 { return }
     e.runs[i].speed.add(bytes)
     e.pulse.total.add(bytes)
+    e.count_quota(bytes)
     for l in mut e.runs[i].lanes { if l.lane == lane { l.speed.add(bytes) } }
     // What starts over from the first byte after each fault has got nowhere by that.
     if e.runs[i].stream is .None && !e.starts_over(i) { e.progress(i) }

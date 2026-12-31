@@ -22,6 +22,10 @@ pub(super) fn view(state: &State, look: &Look) -> Vec<El> {
         "Add them without a question",
         "Otherwise you can choose the folder and the queue first.",
     ];
+    let small = [
+        "Ask in a small window",
+        "It also shows the progress and opens the file. The large window stays closed.",
+    ];
     let mut all = vec![
         section(look, "Browser", None),
         turned(state, look, "browser", on, |settings| {
@@ -33,6 +37,9 @@ pub(super) fn view(state: &State, look: &Look) -> Vec<El> {
         all.extend([
             turned(state, look, "quiet", quiet, |settings| {
                 &mut settings.browser.quiet
+            }),
+            turned(state, look, "small", small, |settings| {
+                &mut settings.browser.small
             }),
             filled(
                 look,

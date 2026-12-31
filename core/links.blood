@@ -9,11 +9,11 @@ pub struct Address {
     pub password: str
 }
 
-/// Reads one address. One without a scheme gets `https`. Nothing when it is not for the web.
+/// Reads one address. One without a scheme gets `https`. Nothing when it is neither of the web nor of FTP.
 pub fn read_address(text: str) -> Option<Address> {
     let whole = if find_text(text, "://", 0) is .Some(_) { text.trim().clone() } else { "https://${text.trim()}" }
     let u = std.url.parse(whole) catch { std.Malformed { .. } => return .None }
-    if (u.scheme != "http" && u.scheme != "https") || u.host.is_empty() { return .None }
+    if (u.scheme != "http" && u.scheme != "https" && u.scheme != "ftp") || u.host.is_empty() { return .None }
     let (user, password) = (unescaped(u.username().to_owned()), unescaped(u.password().to_owned()))
     let url = u.href()
     // What comes after `#` is for the browser, and the login goes into a header.
@@ -119,11 +119,15 @@ priv fn cut_links(word: str) -> Vec<str> {
 priv fn parts_links(c: u8) -> bool { c == ',' || c == ';' || c == '(' || c == ')' || c == '[' || c == ']' || c == '\'' }
 
 priv fn next_scheme(low: str, from: u64) -> Option<u64> {
-    let i = find_text(low, "http", from)
-    while i is .Some(at) {
-        let rest = low[at + 4..]
-        if rest.starts_with("://") || rest.starts_with("s://") { return .Some(at) }
-        i = find_text(low, "http", at + 4)
+    let i = find_text(low, "://", from)
+    while i is .Some(end) {
+        for name in ["https", "http", "ftp"] {
+            if !low[from..end].ends_with(name) { continue }
+            // `sftp` is something else.
+            let at = end - name.len()
+            if name != "ftp" || at == 0 || !is_host_byte(low.byte(at - 1)) { return .Some(at) }
+        }
+        i = find_text(low, "://", end + 3)
     }
     .None
 }

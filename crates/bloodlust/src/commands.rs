@@ -14,6 +14,7 @@ use crate::keys::{self, Command};
 use crate::list::Filter;
 use crate::pages::detail;
 use crate::pages::hunt::SEARCH;
+use crate::window;
 
 /// The sizes of everything that the keys go through, in percent.
 pub(crate) const SCALES: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
@@ -56,7 +57,7 @@ impl State {
         self.dead.is_some()
             || self.new
             || self.core.countdown.is_some()
-            || self.form.is_some()
+            || self.form.is_some() && !self.is_asked_in_tag()
             || self.ask.is_some()
     }
 
@@ -199,6 +200,8 @@ impl State {
         if download.status == Status::Finished && !download.missing {
             if tx.open_path(path_of(&download)).is_err() {
                 self.tell(Tone::Bad, "No program here opens this file.", "");
+                // It may have been asked from outside of it, and only it says so.
+                window::show();
             }
         } else {
             self.show_details(true);
@@ -221,6 +224,7 @@ impl State {
                 "The folder could not be opened.",
                 &download.folder,
             );
+            window::show();
         }
     }
 

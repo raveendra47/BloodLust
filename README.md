@@ -22,8 +22,9 @@ versions of a file. There is no browser inside, no account and no tracking.
   An expired link can be swapped for a fresh one without starting over.
 - **Queues** with a schedule for each night of the week, a limit of their own, and something to do when
   they are done: quit, sleep or shut down, after a countdown you can stop.
-- **Limits** for everything, for a queue, for a server and for one download.
+- **Limits** for everything, for a queue, for a server and for one download, and for the data of a day.
 - **Many links at once**, from a page of text, the clipboard, or a pattern like `part[01-20].rar`.
+- **A look first.** See what is in a zip before you download it, and find all files on a web page.
 - **Streams** (HLS) become one file, in the quality you choose.
 - **Order.** Categories put files into folders, by type and by site. Checksums prove what you got.
 - **From the browser.** An extension for Chromium and Firefox hands downloads over.

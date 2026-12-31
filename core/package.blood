@@ -1,6 +1,6 @@
 Package {
     name: "bloodlust_core"
-    version: "1.0.1"
+    version: "1.1.0"
     toolchain: "0.0.25"
     entry: "bloodlust_core.main"
     // The core has no network. The window fetches for it, and the compiler holds it to that.

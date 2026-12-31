@@ -14,6 +14,7 @@ use crate::figures::Units;
 pub(super) enum What {
     Folder,
     Limit,
+    Quota,
     UserAgent,
     ProxyAddress,
     ProxyUser,
@@ -27,6 +28,7 @@ impl What {
         match self {
             Self::Folder => "Download folder",
             Self::Limit => "Speed limit",
+            Self::Quota => "Data limit",
             Self::UserAgent => "User agent",
             Self::ProxyAddress => "Address",
             Self::ProxyUser => "User name",
@@ -40,6 +42,7 @@ impl What {
         match self {
             Self::Folder => "Your system's download folder",
             Self::Limit => "No limit, or e.g. 2 MB/s",
+            Self::Quota => "No limit, or e.g. 20 GB",
             Self::UserAgent => "Default",
             Self::ProxyAddress => "http://, https:// or socks5://, then host and port",
             Self::ProxyPassword if settings.network.proxy.has_password => "Unchanged",
@@ -56,6 +59,8 @@ impl What {
             Self::Folder => settings.downloads.folder.clone(),
             Self::Limit if settings.downloads.limit == 0 => String::new(),
             Self::Limit => units.speed(settings.downloads.limit),
+            Self::Quota if settings.downloads.quota == 0 => String::new(),
+            Self::Quota => units.size(settings.downloads.quota),
             Self::UserAgent => settings.network.user_agent.clone(),
             Self::ProxyAddress => proxy.address.clone(),
             Self::ProxyUser => proxy.user.clone(),
@@ -88,6 +93,14 @@ impl What {
                 };
                 settings.downloads.limit = limit;
                 settings.downloads.limited = limit > 0;
+            }
+            // It is a size, so a bare number is never in bits.
+            Self::Quota => {
+                settings.downloads.quota = Units {
+                    bits: false,
+                    ..units
+                }
+                .limit(text)?;
             }
             Self::UserAgent => text.clone_into(&mut settings.network.user_agent),
             Self::ProxyAddress => {
@@ -213,9 +226,10 @@ impl State {
 mod tests {
     use super::*;
 
-    const ALL: [What; 8] = [
+    const ALL: [What; 9] = [
         What::Folder,
         What::Limit,
+        What::Quota,
         What::UserAgent,
         What::ProxyAddress,
         What::ProxyUser,
@@ -229,6 +243,7 @@ mod tests {
         "/data/downloads".clone_into(&mut settings.downloads.folder);
         settings.downloads.limit = 2_500_000;
         settings.downloads.limited = true;
+        settings.downloads.quota = 20_000_000_000;
         "Mozilla/5.0".clone_into(&mut settings.network.user_agent);
         "socks5://127.0.0.1:9050".clone_into(&mut settings.network.proxy.address);
         "mina".clone_into(&mut settings.network.proxy.user);
@@ -258,6 +273,7 @@ mod tests {
         let units = Units::default();
         let wrong = [
             (What::Limit, "fast"),
+            (What::Quota, "a lot"),
             (What::ProxyAddress, "ftp://example.org:21"),
             (What::Port, "80"),
             (What::Port, "70000"),
@@ -290,6 +306,19 @@ mod tests {
         What::Limit.write("  ", &mut settings, Units::default());
         let downloads = &settings.downloads;
         assert_eq!((downloads.limit, downloads.limited), (0, false));
+    }
+
+    #[test]
+    fn a_data_limit_is_a_size_even_where_speeds_are_in_bits() {
+        let units = Units {
+            decimal: true,
+            bits: true,
+        };
+        let mut settings = some();
+        What::Quota.write("500", &mut settings, units);
+        assert_eq!(settings.downloads.quota, 500_000_000);
+        What::Quota.write("", &mut settings, units);
+        assert_eq!(settings.downloads.quota, 0);
     }
 
     #[test]

@@ -7,8 +7,10 @@
 
 pub mod awake;
 pub mod door;
+mod grab;
 mod host;
 mod http;
+mod inside;
 mod media;
 pub mod notify;
 pub mod sound;
@@ -19,6 +21,7 @@ mod veins;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub use self::host::Host;
+pub use self::inside::Inside;
 
 /// A thread that panicked with the lock left the data in one of its valid states: nothing here
 /// changes it in more than one step.

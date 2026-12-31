@@ -43,8 +43,14 @@ treat it like a password.
   hold <kbd>Alt</kbd> while you click.
 - **Adds to the menu** of the right mouse button: a link, a picture, a video, the links you have
   selected, or all links on the page.
+- **Lays a bar over a video** that plays, once you turn that on in the settings of the extension. A
+  click on it downloads the video. When the page has loaded several streams, you choose one. The bar
+  can be closed for a video.
 - **Lists video, music and streams** that the page has loaded, behind its button. There you also see
   what is running, and can pause it.
+
+BloodLust asks about each link in its window. With *Ask in a small window* in its settings, under
+"Browser", a small window asks instead, shows the progress and opens the file.
 
 When BloodLust is not running, the browser downloads as usual and the button shows an exclamation
 mark.

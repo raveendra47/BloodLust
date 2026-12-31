@@ -36,6 +36,8 @@ pub struct Dirty {
     pub settings: bool = false
     pub update: bool = false
     pub countdown: bool = false
+    /// The question about new links is over.
+    pub closed: bool = false
 }
 
 /// How long to wait after something could not be written.
@@ -103,6 +105,7 @@ pub struct Engine {
     pub pulse: PulseState
     pub logs: Map<u64, Vec<LogLine>> = Map.new()
     pub clock: ClockState = ClockState {}
+    pub quota: QuotaState = QuotaState {}
     pub draft: Option<DraftState> = .None
     /// The highest key that an item of a draft ever had.
     pub last_key: u32 = 0
@@ -206,6 +209,7 @@ priv fn Engine.finish_turn(mut e: Engine) -> Vec<Effect> {
     if e.ready {
         e.run_clock()
         e.go_on_waiting()
+        e.keep_quota()
         e.fill_places()
         e.watch_for_end()
         e.beat()
@@ -221,11 +225,27 @@ priv fn Engine.obey(mut e: Engine, move m: Msg) {
         .Hello { .. } => {}
         .Offer(offer) => e.offer(move offer)
         .EditDraft(edit) => e.edit_draft(move edit)
-        .AcceptDraft { start } => e.accept_draft(start)
+        .AcceptDraft { start } => {
+            e.accept_draft(start)
+            if start is .Now { e.tell_quota() }
+        }
         .CloseDraft => e.close_draft()
-        .Resume { ids } => for id in ids { e.resume(id) }
+        .LookInside { number, key } => if e.request_behind(key) is .Some(request) { e.ask(.Inside, .LookInside { number, request }) }
+        .FindFiles { number, key, deep } => if e.request_behind(key) is .Some(request) {
+            let endings: Vec<str> = []
+            for c in e.realm.categories { for x in c.extensions { endings.push(x.clone()) } }
+            e.ask(.Inside, .FindFiles { number, request, deep, endings })
+        }
+        .OfferFound { key, files } => e.offer_found(key, files)
+        .Resume { ids } => {
+            for id in ids { e.resume(id) }
+            e.tell_quota()
+        }
         .Pause { ids } => for id in ids { e.pause(id) }
-        .ResumeAll => e.resume_all()
+        .ResumeAll => {
+            e.resume_all()
+            e.tell_quota()
+        }
         .PauseAll => for id in e.list.order() { e.pause(id) }
         .Restart { ids } => for id in ids { e.restart(id) }
         .Remove { ids, files } => e.remove(ids, files)
@@ -375,6 +395,7 @@ priv fn Engine.flush_sections(mut e: Engine) {
     if d.settings { e.say(.Settings { value: e.settings.clone() }) }
     if d.countdown { e.say(.Countdown(e.clock.countdown.clone())) }
     if d.update { e.say(.Update(e.update.clone())) }
+    if d.closed { e.say(.Draft(.None)) }
 }
 
 priv fn Engine.save_log(mut e: Engine) {
@@ -428,6 +449,8 @@ pub fn Engine.last_jobs(mut e: Engine) -> Vec<Job> {
     e.out.clear()
     // The veins did not close these in time.
     for id in [item.view.id for item in e.parting] { e.part_with(id) }
+    // The veins have counted on until now.
+    if e.settings.downloads.quota > 0 { e.saving_realm.wanted = true }
     // Nothing waits for its time any more.
     e.saving_log = Saving { wanted: e.saving_log.wanted }
     e.saving_settings = Saving { wanted: e.saving_settings.wanted }

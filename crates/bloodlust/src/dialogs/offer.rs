@@ -12,9 +12,11 @@ use super::edit::Wrong;
 use super::{MOST_CONNECTIONS, named, pair};
 use crate::app::{self, State};
 use crate::args;
+use crate::dropped::open_links;
 use crate::figures;
 use crate::menu;
 use crate::offer::{Form, NAME};
+use crate::peek;
 use crate::rail::sign_named;
 
 const KEY: &str = "offer";
@@ -82,14 +84,15 @@ fn body(state: &State, look: &Look, draft: &Draft, form: &Form) -> El {
                 input
             }
         });
-    let hint = if draft.problem.is_empty() {
+    let problem = form.unread.as_deref().unwrap_or(&draft.problem);
+    let hint = if problem.is_empty() {
         words(
             "Use [01-20] in a link to add twenty at once.",
             type_::SECOND,
             theme.ink_faint,
         )
     } else {
-        words(&*draft.problem, type_::SECOND, theme.wound)
+        words(problem, type_::SECOND, theme.wound)
     };
     let twins = draft
         .items
@@ -99,7 +102,11 @@ fn body(state: &State, look: &Look, draft: &Draft, form: &Form) -> El {
         .w_full()
         .child(below(space::TIGHT).child(links).child(hint))
         .children(match &*draft.items {
-            [] => None,
+            [] => {
+                let open = Button::quiet(look, "offer/file", "Open a file with links");
+                let open = open.with(Sign::Folder).on_press(open_links);
+                Some(rune::row().ml(-space::GAP).child(open))
+            }
             [only] => Some(one(state, look, form, only)),
             many => Some(list(look, draft, many)),
         })
@@ -120,6 +127,7 @@ fn one(state: &State, look: &Look, form: &Form, item: &DraftItem) -> El {
         .key("offer/one")
         .child(named(look, "Name", name))
         .child(about)
+        .children(peek::view(state, look, item))
 }
 
 fn name_field(look: &Look, form: &Form) -> El {
@@ -138,7 +146,7 @@ fn name_field(look: &Look, form: &Form) -> El {
 
 /// What the server said about a link. One answer takes the place of another at once, or their words
 /// would be read through each other.
-fn known(state: &State, look: &Look, item: &DraftItem) -> El {
+pub(crate) fn known(state: &State, look: &Look, item: &DraftItem) -> El {
     let own = answer(state, look, item).grow(1.0).min_w(0.0);
     rune::row().min_w(0.0).instant_changes().child(own)
 }
@@ -527,6 +535,14 @@ fn more(state: &State, look: &Look, draft: &Draft, form: &Form) -> El {
     .children(checksum)
 }
 
+/// The words for links that need more room than there is.
+pub(crate) fn lack(state: &State, draft: &Draft) -> Option<String> {
+    let free = draft.free.filter(|free| *free < draft.size)?;
+    let units = state.units();
+    let (size, free) = (units.size(draft.size), units.size(free));
+    Some(format!("{size}, but only {free} free"))
+}
+
 /// How much it is, and whether there is room for it, or what is wrong.
 fn room(state: &State, look: &Look, draft: &Draft) -> El {
     let theme = &look.theme;
@@ -537,10 +553,7 @@ fn room(state: &State, look: &Look, draft: &Draft) -> El {
     let (told, ink) = match (size, draft.free) {
         _ if let Some(wrong) = state.wrong_in_form() => (wrong.words().to_owned(), theme.wound),
         _ if let Some(name) = missed => (args::no_queue(name), theme.wound),
-        (Some(size), Some(free)) if free < size => {
-            let told = format!("{}, but only {} free", units.size(size), units.size(free));
-            (told, theme.wound)
-        }
+        _ if let Some(lack) = lack(state, draft) => (lack, theme.wound),
         (Some(size), Some(free)) => (format!("{} free", units.part(size, free)), theme.ink_soft),
         (Some(size), None) => (units.size(size), theme.ink_soft),
         (None, Some(free)) => (format!("{} free", units.size(free)), theme.ink_soft),

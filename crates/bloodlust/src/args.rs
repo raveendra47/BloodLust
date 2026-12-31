@@ -258,7 +258,7 @@ pub(crate) fn links_of_call(call: &str) -> Vec<Link> {
         .split('&')
         .filter_map(|part| part.strip_prefix("url="))
         .filter_map(decoded)
-        .filter(|url| is_web(url))
+        .filter(|url| is_link(url))
         .map(|url| Link {
             url,
             ..Link::default()
@@ -268,6 +268,11 @@ pub(crate) fn links_of_call(call: &str) -> Vec<Link> {
 
 pub(crate) fn is_web(address: &str) -> bool {
     starts(address, "https://") || starts(address, "http://")
+}
+
+/// Whether it can be downloaded from.
+pub(crate) fn is_link(address: &str) -> bool {
+    is_web(address) || starts(address, "ftp://")
 }
 
 fn starts(address: &str, with: &str) -> bool {

@@ -5,20 +5,23 @@
 //! empties it at the start of its next frame. Nothing here looks at a clock, so a resting app
 //! rests.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use bloodlust_host::Host;
 use bloodlust_host::door::{Door, Knock};
 use bloodlust_host::system::Folders;
+use bloodlust_host::{Host, Inside};
 use bloodlust_link::protocol::{
-    After, Browser, Event, Hello, HostCall, HostReply, Id, Msg, Notice, NoticeAction, Tone,
+    After, Browser, Event, FoundFile, Hello, HostCall, HostReply, Id, Msg, Notice, NoticeAction,
+    Tone,
 };
 use bloodlust_link::{Core, Death, Output, Voice, find_core};
 use rune::{LocalTime, Waker};
 
+use crate::desk::is_file_with;
 use crate::figures;
 use crate::keyring::Keyring;
 
@@ -38,6 +41,10 @@ pub(crate) enum Incoming {
     Asked(Id),
     /// The answer to that call is there.
     Answered(Id),
+    /// What is in the zip that was asked for under this number, or nothing when nobody can tell.
+    Inside(u64, Option<Vec<Inside>>),
+    /// The files that a page leads to, in the same way.
+    Found(u64, Option<Vec<FoundFile>>),
     /// Everything is done, and the person wanted the program to end then.
     Leave,
 }
@@ -61,6 +68,7 @@ pub(crate) enum Bridge {
 pub(crate) struct Off {
     sent: RefCell<Vec<Msg>>,
     heard: RefCell<VecDeque<Incoming>>,
+    pub(crate) awaited: Cell<Option<u64>>,
 }
 
 pub(crate) struct Live {
@@ -74,6 +82,8 @@ pub(crate) struct Live {
 
 struct Inbox {
     items: Mutex<VecDeque<Incoming>>,
+    /// The number of the question about a link whose answer the window waits for, or 0.
+    awaited: AtomicU64,
     wake: Waker,
 }
 
@@ -83,6 +93,7 @@ impl Bridge {
     pub(crate) fn start(folders: Result<Folders, String>, wake: Waker) -> Self {
         let inbox = Arc::new(Inbox {
             items: Mutex::default(),
+            awaited: AtomicU64::new(0),
             wake,
         });
         let door = folders.as_ref().ok();
@@ -131,11 +142,35 @@ impl Bridge {
         }
     }
 
+    /// Which question about what is behind a link still wants its answer. Nobody looks further for
+    /// the others.
+    pub(crate) fn waits_for(&self, number: Option<u64>) {
+        match self {
+            Self::Live(live) => {
+                let number = number.unwrap_or(0);
+                live.inbox.awaited.store(number, Ordering::Relaxed);
+            }
+            Self::Off(off) => off.awaited.set(number),
+        }
+    }
+
     /// The next thing that came in. Call it until it gives `None` whenever the window wakes.
     pub(crate) fn poll(&self) -> Option<Incoming> {
         match self {
             Self::Live(live) => lock(&live.inbox.items).pop_front(),
             Self::Off(off) => off.heard.borrow_mut().pop_front(),
+        }
+    }
+
+    /// Ends the core, and gives back all that nobody has heard yet. Files get their names until the last
+    /// moment.
+    pub(crate) fn end(self) -> Vec<Incoming> {
+        match self {
+            Self::Live(live) => {
+                drop(live.core.take());
+                lock(&live.inbox.items).drain(..).collect()
+            }
+            Self::Off(off) => off.heard.into_inner().into(),
         }
     }
 
@@ -214,6 +249,26 @@ impl Live {
                 if let HostCall::Leave { after: After::Quit } = call {
                     answer(HostReply::Done);
                     inbox.put(Incoming::Leave);
+                } else if let HostCall::LookInside { number, request } = call {
+                    let inbox = Arc::clone(&inbox);
+                    host.look_inside(request, move |files| {
+                        inbox.put(Incoming::Inside(number, files));
+                    });
+                    answer(HostReply::Done);
+                } else if let HostCall::FindFiles {
+                    number,
+                    request,
+                    deep,
+                    endings,
+                } = call
+                {
+                    let (inbox, window) = (Arc::clone(&inbox), Arc::clone(&inbox));
+                    let is_file = move |link: &str| is_file_with(link, &endings);
+                    let is_wanted = move || window.awaited.load(Ordering::Relaxed) == number;
+                    host.find_files(request, deep, is_file, is_wanted, move |files| {
+                        inbox.put(Incoming::Found(number, files));
+                    });
+                    answer(HostReply::Done);
                 } else if Keyring::is_for(&call) {
                     host.call(call, watched(&inbox, id, answer));
                 } else {
@@ -310,7 +365,7 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use bloodlust_link::protocol::Pulse;
 
@@ -322,8 +377,12 @@ mod tests {
         let wake: Waker = Arc::new(move || {
             count.fetch_add(1, Ordering::Relaxed);
         });
-        let items = Mutex::default();
-        (Inbox { items, wake }, woken)
+        let inbox = Inbox {
+            items: Mutex::default(),
+            awaited: AtomicU64::new(0),
+            wake,
+        };
+        (inbox, woken)
     }
 
     #[test]

@@ -86,7 +86,7 @@ fn files(state: &State, look: &Look) -> Vec<El> {
     ]
 }
 
-fn speed(state: &State, look: &Look) -> [El; 6] {
+fn speed(state: &State, look: &Look) -> [El; 8] {
     let limited = state.setting(|settings| settings.downloads.limited);
     let limited = switch(
         look,
@@ -99,6 +99,10 @@ fn speed(state: &State, look: &Look) -> [El; 6] {
         .w_full()
         .child(field(state, look, What::Limit).grow(1.0).min_w(0.0))
         .child(limited);
+    let hours = [
+        "Hours of the data limit",
+        "Counted from the first byte on. After that all of it is there again.",
+    ];
     let at_once = ["Downloads at once", "Queues have their own number."];
     let connections = [
         "Connections for one file",
@@ -116,6 +120,15 @@ fn speed(state: &State, look: &Look) -> [El; 6] {
             "For all downloads together.",
             limit,
         ),
+        filled(
+            look,
+            What::Quota.label(),
+            "At this amount all downloads wait. A little more may arrive.",
+            field(state, look, What::Quota),
+        ),
+        counted(state, look, "quota-hours", hours, [1, 720], |settings| {
+            &mut settings.downloads.quota_hours
+        }),
         counted(state, look, "at-once", at_once, [1, 50], |settings| {
             &mut settings.downloads.at_once
         }),

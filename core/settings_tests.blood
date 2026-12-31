@@ -3,6 +3,8 @@ namespace bloodlust_core
 test "a file that says nothing, or nonsense, gives the usual settings" {
     let usual = default_settings("/home/ana/Downloads")
     assert usual.look.own_pointer && usual.downloads.at_once == 3 && usual.downloads.connections == 8 && usual.downloads.folder == "/home/ana/Downloads"
+    // Whoever comes from a version without it goes on as before.
+    assert !usual.browser.small && usual.downloads.quota == 0
     for text in ["{}", "{\"look\":[],\"downloads\":7,\"network\":null}", "{\"look\":{\"theme\":5,\"scale\":\"big\"},\"downloads\":{\"atOnce\":-1,\"folder\":[1]}}", "{\"later\":{\"new\":1}}"] {
         assert read_settings(text, "/home/ana/Downloads")? == usual
     }

@@ -43,6 +43,11 @@
 				<input type="checkbox" id="takes">
 			</div>
 			<div class="field">
+				<label for="bar">Bar on videos</label>
+				<input type="checkbox" id="bar">
+				<small>It shows while a video plays, and a click on it downloads the video.</small>
+			</div>
+			<div class="field">
 				<label for="smallest">Smallest size in MB</label>
 				<input type="number" id="smallest" min="0" step="any">
 				<small>Smaller files stay with the browser.</small>
@@ -55,7 +60,7 @@
 			<div class="field">
 				<label for="spared">Sites to leave alone</label>
 				<textarea id="spared" spellcheck="false" placeholder="example.org"></textarea>
-				<small>Downloads from these sites, and from sites below them, stay with the browser.</small>
+				<small>Downloads from these sites, and from sites below them, stay with the browser. Their videos get no bar.</small>
 			</div>
 			<div class="field">
 				<label for="hold">Key to hold</label>

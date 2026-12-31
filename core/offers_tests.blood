@@ -158,3 +158,69 @@ test "how many links were left out is said" {
         assert o.window.draft is .Some(d) && d.chosen == 2_000 && d.problem == words
     }
 }
+
+test "what is behind a link is asked for with the login and the headers of its download" {
+    let w = World.with(2, Served { size: 1_000 })
+    w.send(.Offer { value: Offer { quiet: false, ..from_browser("https://me:word@a.org/x.bin#files", "") } })
+    w.rest()
+    if w.window.draft is .Some(d) {
+        let key = d.items[0].key
+        w.send(.LookInside { number: 7, key })
+        w.send(.FindFiles { number: 9, key, deep: false })
+    }
+    w.send(.LookInside { number: 8, key: 99 })
+    w.rest()
+    assert w.peeks.len() == 2 && w.peeks[0] == w.peeks[1] && w.wrong == ""
+    let r = w.peeks[0].clone()
+    assert r.url == X && r.user == "me" && r.password == "word" && r.referrer == "https://a.org/"
+    assert r.headers.any { h => h.name == "Cookie" && h.value == COOKIE }
+}
+
+test "the window knows the new download when the question is over" {
+    let w = World.with(2, Served { size: 1_000 })
+    w.send(.Offer { value: Offer { quiet: false, ..from_browser(X, "") } })
+    w.rest()
+    w.tells = true
+    w.send(.AcceptDraft { start: .Now })
+    let over = [line == "the question is over" for line in w.tale if line == "the question is over" || line.starts_with("gone ")]
+    assert over.len() > 1 && !over[0] && over.any { x => x }
+}
+
+test "the files of a page are asked for as the page was, but only at its own host" {
+    let (own, other) = ("https://a.org/one.zip", "https://b.org/two.zip")
+    for typed in [true, false] {
+        let w = World.with(2, Served { size: 1_000 })
+        for url in [own.clone(), other.clone()] { w.web.insert(url.clone(), Served { size: 1_000 }) }
+        w.send(.Offer { value: Offer { quiet: false, ..from_browser(if typed { X } else { "https://me:word@a.org/x.bin" }, "") } })
+        if typed { w.send(.EditDraft(.Login { user: "me", password: "word" })) }
+        w.rest()
+        let key = if w.window.draft is .Some(d) { d.items[0].key } else { 0 }
+        w.send(.OfferFound { key, files: [FoundFile { url: url.clone(), page: "https://a.org/more" } for url in [own.clone(), other.clone(), X.clone()]] })
+        // Its link may be gone by now.
+        w.send(.OfferFound { key: 99, files: [FoundFile { url: "https://a.org/no.zip", page: X.clone() }] })
+        w.rest()
+        w.send(.AcceptDraft { start: .Later })
+        w.rest()
+        assert w.window.order.len() == 3 && w.wrong == ""
+        let (first, second) = (w.shown(2), w.shown(3))
+        assert first.url == own && first.user == "me" && first.page == "https://a.org/more" && [h.value.clone() for h in first.headers] == [COOKIE.clone()]
+        assert second.url == other && second.user == "" && second.headers.is_empty()
+    }
+}
+
+test "the login of a site is not sent in the open for a file that was found" {
+    let (open, free) = ("http://a.org/one.zip", "http://c.org/two.zip")
+    // The second one leads to a page at the site of the first.
+    for start in [X.clone(), "http://b.org/start"] {
+        let w = World.with(2, Served { size: 1_000 })
+        for url in [open.clone(), free.clone(), start.clone()] { w.web.insert(url.clone(), Served { size: 1_000 }) }
+        w.send(.SaveSite { value: Site { id: 0, host: "a.org", connections: 0, limit: 0, user_agent: "", user: "me", password: "word", has_password: true } })
+        w.send(.Offer { value: Offer { quiet: false, ..from_browser(start, "") } })
+        w.rest()
+        let key = if w.window.draft is .Some(d) { d.items[0].key } else { 0 }
+        w.send(.OfferFound { key, files: [FoundFile { url: url.clone(), page: X.clone() } for url in [open.clone(), free.clone()]] })
+        w.rest()
+        assert w.window.draft is .Some(d) && [i.url.clone() for i in d.items] == [start.clone(), free.clone()]
+        assert w.window.notices.any({ n => n.message == "1 file was left out." }) && w.wrong == ""
+    }
+}

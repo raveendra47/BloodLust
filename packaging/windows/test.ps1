@@ -33,6 +33,21 @@ function Test-Bundled-Media($folder) {
   }
 }
 
+# The taskbar, shortcuts and the list of apps take the icon from the program.
+Add-Type -Namespace Win32 -Name Shell -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
+[DllImport("user32.dll")]
+public static extern bool DestroyIcon(IntPtr icon);
+'@
+function Test-Icon($app) {
+  # Taken out and not only counted, since a damaged one counts too.
+  $icon = [IntPtr[]]::new(1)
+  $taken = [Win32.Shell]::ExtractIconEx($app, 0, $icon, $null, 1)
+  if ($taken -ne 1 -or $icon[0] -eq [IntPtr]::Zero) { Fail "$app has no icon" }
+  [void][Win32.Shell]::DestroyIcon($icon[0])
+}
+
 # Windows gives a window program no console, so it has to find the one that it was started from.
 function Test-Words($app) {
   $piped = & $app --version | Out-String
@@ -104,6 +119,7 @@ Test-Bundled-Media $user
 Test-App $user
 Test-App $user 'window'
 Test-Words "$user\bloodlust.exe"
+Test-Icon "$user\bloodlust.exe"
 $entry = Get-ItemProperty $listed
 if ("BloodLust_$($entry.DisplayVersion)_x64-setup.exe" -ne (Split-Path $setup -Leaf)) { Fail "Windows lists version $($entry.DisplayVersion)" }
 

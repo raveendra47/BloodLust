@@ -11,6 +11,11 @@ export function isAt(host, site) {
 	return host === site || host.endsWith(`.${site}`);
 }
 
+/** Whether one of the hosts is at a site that a person wants to have left alone. */
+export function isSpared(hosts, spared) {
+	return spared.some((site) => hosts.some((host) => host && isAt(host, site)));
+}
+
 /**
  * Why a download that the browser has begun stays with it, or nothing when BloodLust takes it.
  *
@@ -28,8 +33,7 @@ export function staysFor(item, settings, { held, posted }) {
 	if (item.incognito) return "private";
 	// Whoever began it, this or another extension, wants to have it here.
 	if (item.byExtensionId) return "extension";
-	const hosts = [link, hostOf(item.referrer), hostOf(item.url)].filter(Boolean);
-	if (settings.spared.some((site) => hosts.some((host) => isAt(host, site)))) return "spared";
+	if (isSpared([link, hostOf(item.referrer), hostOf(item.url)], settings.spared)) return "spared";
 	const size = Math.max(item.fileSize ?? -1, item.totalBytes ?? -1);
 	if (size >= 0 && size < settings.smallest) return "small";
 	if (settings.endings.length > 0 && !hasEnding(item, settings.endings)) return "ending";

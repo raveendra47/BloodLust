@@ -261,17 +261,18 @@ jobs:
         with:
           name: notes
       # As a draft first: installed apps ask for the newest release, and must not meet one whose
-      # files are still on their way. So what is published is whole, and stays as it is; a draft is
-      # what an earlier attempt has left behind, and GitHub would keep it beside the new one.
+      # files are still on their way. So what is published is whole, and stays as it is. A draft is
+      # what an earlier attempt has left behind, and one without files only made the tag. GitHub
+      # would keep both beside the new one.
       - name: Publish
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           mine='.[] | select(.tag_name == env.GITHUB_REF_NAME)'
-          gh api --paginate "repos/$GH_REPO/releases" --jq "$mine | [.id, .draft] | @tsv" > there.txt
-          while read -r id draft; do
-            if [ "$draft" = false ]; then
+          gh api --paginate "repos/$GH_REPO/releases" --jq "$mine | [.id, .draft, (.assets | length)] | @tsv" > there.txt
+          while read -r id draft files; do
+            if [ "$draft" = false ] && [ "$files" != 0 ]; then
               echo "::notice::$GITHUB_REF_NAME is published already"
               exit 0
             fi

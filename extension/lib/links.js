@@ -5,10 +5,13 @@ import { hostOf } from "./rules.js";
 /** The most that BloodLust takes at once. */
 const MOST = 2000;
 
+/** No browser loads these by itself any more. */
+const isFtp = (url) => URL.canParse(url ?? "") && new URL(url).protocol === "ftp:";
+
 /** Of `{ url, name }` those that BloodLust can load, each once, and how many were `left` out. */
 export function usable(wishes) {
 	const known = new Map();
-	for (const wish of wishes) if (hostOf(wish.url) && !known.has(wish.url)) known.set(wish.url, wish);
+	for (const wish of wishes) if ((hostOf(wish.url) || isFtp(wish.url)) && !known.has(wish.url)) known.set(wish.url, wish);
 	return { wishes: [...known.values()].slice(0, MOST), left: Math.max(known.size - MOST, 0) };
 }
 
@@ -38,7 +41,7 @@ async function cookies(api, url, storeId) {
 
 /** What a browser tells a server about the page before: to another site only which site it was. */
 export function referrer(url, page) {
-	if (!hostOf(page)) return "";
+	if (!hostOf(page) || !hostOf(url)) return "";
 	const [to, from] = [new URL(url), new URL(page)];
 	if (from.protocol === "https:" && to.protocol === "http:") return "";
 	from.hash = from.username = from.password = "";

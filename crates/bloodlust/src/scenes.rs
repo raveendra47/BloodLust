@@ -4,6 +4,7 @@ mod covens;
 mod crypt;
 mod sanctum;
 
+use bloodlust_host::Inside;
 use bloodlust_link::protocol::{
     After, Allocate, Beat, Browser, Category, Countdown, Detail, Download, Downloads, Draft,
     DraftItem, Event, Fault, FaultKind, LogLine, Look, Network, Notice, NoticeAction, Part,
@@ -18,6 +19,7 @@ use crate::figures;
 use crate::list::select::Reach;
 use crate::menu::About;
 use crate::moves::SAMPLES;
+use crate::peek::Peek;
 
 pub(crate) type Scene = (&'static str, fn(&mut State));
 
@@ -232,6 +234,26 @@ pub(crate) const ALL: &[Scene] = &[
             6,
         )]))));
     }),
+    ("offer-zip", |state| {
+        hunt(state);
+        let one = link(0, "the-castle-of-otranto.zip", 6);
+        let files = (1..=24).map(|night| Inside {
+            name: format!("chapters/{night:02} The night in the gallery.txt"),
+            size: night * 9000,
+        });
+        state.peek = Some(Peek::into_zip(one.key, files.collect()));
+        state.apply(Event::Draft(Some(draft(vec![one]))));
+    }),
+    ("offer-page", |state| {
+        hunt(state);
+        let mut one = link(0, "lectures", 6);
+        one.fault = Some(Fault {
+            kind: FaultKind::Link,
+            title: "This is a web page, not a file".to_owned(),
+            ..Fault::default()
+        });
+        state.apply(Event::Draft(Some(draft(vec![one]))));
+    }),
     ("offer-wrong", |state| {
         hunt(state);
         let one = link(0, "the-castle-of-otranto.epub", 6);
@@ -349,6 +371,8 @@ pub(crate) fn settings() -> Settings {
             retries: 5,
             limit: 5 * MB,
             limited: false,
+            quota: 0,
+            quota_hours: 24,
             allocate: Allocate::Sparse,
             part_ending: true,
             server_date: true,
@@ -367,6 +391,7 @@ pub(crate) fn settings() -> Settings {
             port: 6662,
             key: "raven-7f3a-91c2-d05e".to_owned(),
             quiet: false,
+            small: false,
         },
         system: System {
             tray: true,

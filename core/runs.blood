@@ -123,6 +123,8 @@ pub enum Ask {
     DraftLook { key: u32, turn: u32 }
     DraftList { key: u32, turn: u32 }
     DraftSpace { folder: str }
+    /// The window has it already.
+    Inside
     Update
     Trash { path: str }
     Keep
@@ -138,6 +140,7 @@ pub fn Engine.answered(mut e: Engine, id: u64, move reply: HostReply) {
         .Secret { name } => e.recalled(name, if reply is .Secret { secret } { secret.clone() } else { "" })
         .DraftLook { key, turn } | .DraftList { key, turn } => e.draft_answered(key, turn, move reply)
         .DraftSpace { folder } => e.draft_space(folder, move reply)
+        .Inside => {}
         .Update => e.update_answered(move reply)
         .Trash { path } => e.trashed(path, move reply)
         .Keep => if reply is .Failed(_) {
@@ -154,18 +157,21 @@ pub fn Engine.run_of(e: Engine, id: u64) -> Option<u64> { e.runs.find_index { r 
 
 pub fn Engine.run_with(e: Engine, number: u64) -> Option<u64> { e.runs.find_index { r => r.number == number } }
 
+/// Another address may have another file.
+priv fn Engine.forget_facts(mut e: Engine, id: u64) {
+    e.list.change(id) { mut item =>
+        item.view.size = .None
+        item.view.resumable = .None
+        item.same_as = ""
+        item.elsewhere = false
+    }
+}
+
 /// Gives a place of `queue` to the download `id`. 0 are the places outside of queues.
 pub fn Engine.start_run(mut e: Engine, id: u64, queue: u64) {
     // With nothing of the file at the old address here, what that one said does not count any more. An
     // empty file would even be whole.
-    if e.list.view(id) is .Some(item) && item.elsewhere && item.view.done == 0 {
-        e.list.change(id) { mut item =>
-            item.view.size = .None
-            item.view.resumable = .None
-            item.same_as = ""
-            item.elsewhere = false
-        }
-    }
+    if e.list.view(id) is .Some(item) && item.elsewhere && item.view.done == 0 { e.forget_facts(id) }
     // Without parts, one that is not whole cannot be used again. Only a crash leaves such a one.
     if e.list.view(id) is .Some(item) && item.view.resumable == .Some(false) && !item.spans.is_empty() && !plan_of(item.view.size, item.spans).is_whole() {
         e.list.change(id) { mut item =>
@@ -447,6 +453,16 @@ pub fn Engine.claimed(mut e: Engine, number: u64, move end: Claimed) {
             e.on_item(id) { mut item =>
                 item.part = part.clone()
                 item.part_number = at
+            }
+            if goal is .None && e.runs[i].stream is .None && e.list.view(id) is .Some(item) && item.elsewhere {
+                // The part that belonged to the old address is gone, so the new one says what it has.
+                e.forget_facts(id)
+                e.list.change(id) { mut item =>
+                    item.spans = []
+                    item.view.done = 0
+                }
+                e.runs[i].plan = plan_of(.None, [])
+                return e.prepare(i)
             }
         }
     }

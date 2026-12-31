@@ -297,8 +297,10 @@ fn Program.must_spare_strangers(mut p: Program) needs { std.sys.Fs, std.sys.Stdi
 fn Program.calm_servers(mut p: Program) { for i in 0..9u64 { let _ = p.w.web.modify(file_url(i)) { mut s => s.refuses = 0 } } }
 
 /// Goes on until every download is finished, and starts again what has lost its file.
-fn Program.settle(mut p: Program) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+fn Program.settle(mut p: Program) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     p.calm_servers()
+    p.until("it is there") { w => w.window.settings.len() > 0 }?
+    p.w.lift_quota()
     for i in 0..10u64 {
         let url = if i == 9 { "https://a.org/9.m3u8" } else { file_url(i) }
         if !(p.w.window.downloads.values().any { d => d.url == url }) { p.w.send(.Offer { value: one_link(url) }) }

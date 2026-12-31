@@ -8,6 +8,7 @@ use rune::{Align, El, Tx};
 
 use crate::app::{self, Page, State};
 use crate::commands::Turn;
+use crate::dropped::save_links;
 use crate::figures;
 use crate::keys::{Command, caps};
 
@@ -55,6 +56,7 @@ enum Act {
     /// What the line said, even when they have changed since.
     Turn(Turn),
     Restart,
+    SaveLinks,
     /// The next menu, in the place of this one.
     Then(app::Menu),
     /// Shows the panel about it.
@@ -122,6 +124,12 @@ fn all(look: &Look, about: &About) -> El {
         Sign::Link,
         Command::CopyLinks,
     ));
+    let save = if one {
+        "Save link to a file"
+    } else {
+        "Save links to a file"
+    };
+    lines.push((Line::new(save).sign(Sign::Document), Act::SaveLinks));
     lines.push((Line::rule(), Act::Rule));
     lines.push(line("Remove from the list", Sign::Close, Command::Remove));
     let (files, act) = line("Remove with its file", Sign::Trash, Command::RemoveFiles);
@@ -138,6 +146,7 @@ fn all(look: &Look, about: &About) -> El {
                     Some(Act::Do(command)) => state.run_for(ids.clone(), *command, tx),
                     Some(Act::Turn(turn)) => state.send(turn.message(ids.clone())),
                     Some(Act::Restart) => state.send(Msg::Restart { ids: ids.clone() }),
+                    Some(Act::SaveLinks) => save_links(state, &ids, tx),
                     Some(Act::Then(menu)) => state.menu = Some(menu.clone()),
                     Some(Act::Details) => {
                         if let [id] = *ids {

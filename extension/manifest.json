@@ -1,7 +1,7 @@
 {
 	"manifest_version": 3,
 	"name": "BloodLust",
-	"version": "1.0.1",
+	"version": "1.1.0",
 	"description": "Hands downloads from the browser to BloodLust on this computer.",
 	"homepage_url": "https://github.com/yappologistic/BloodLust",
 	"minimum_chrome_version": "121",
@@ -36,7 +36,7 @@
 	"content_scripts": [
 		{
 			"matches": ["http://*/*", "https://*/*"],
-			"js": ["hold.js"],
+			"js": ["hold.js", "bar.js"],
 			"run_at": "document_start",
 			"all_frames": true
 		}

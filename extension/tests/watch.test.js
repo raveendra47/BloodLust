@@ -258,3 +258,40 @@ test("a new browser gets its menu, and its person the settings", async () => {
 	assert.equal(api.called("menuGone").length, 2);
 	assert.equal(api.called("options").length, 1);
 });
+
+test("the bar over a video offers what plays there, and sends it", async () => {
+	const film = { url: "https://cdn.org/film.mp4?t=1", kind: "video", size: 48_000_000, name: "film.mp4" };
+	const stream = { url: "https://cdn.org/master.m3u8?t=1", kind: "stream", size: null, name: "master.m3u8" };
+	const sender = { tab: { id: 2, url: "https://a.org/watch", title: "The crypt" }, url: "https://player.org/frame" };
+	const run = async (message, { settings, status = 204 } = {}) => {
+		const api = browser({ settings: { bar: true, ...settings } });
+		api.storage.session.kept["found:2"] = [film, stream];
+		const { heard, fetch } = door(status);
+		start(api, fetch);
+		const answer = await new Promise((next) => api.runtime.onMessage.fire(message, sender, next));
+		return { answer, sent: heard.flatMap(({ body }) => body.offer.links.map(({ url, name, page }) => [url, name, page])) };
+	};
+	const blob = "blob:https://a.org/1";
+	assert.deepEqual((await run({ playing: film.url })).answer, [{ url: film.url, name: "film.mp4", size: "48.0 MB" }]);
+	assert.deepEqual((await run({ playing: blob })).answer, [{ url: stream.url, name: "master.m3u8", size: "" }]);
+	// Two films may differ only after the question mark, and one may come from elsewhere.
+	const other = "https://cdn.org/film.mp4?t=2";
+	assert.deepEqual((await run({ playing: other })).answer, [{ url: other, name: "film.mp4", size: "" }]);
+	for (const settings of [{ bar: false }, { key: "" }, { spared: ["a.org"] }, { spared: ["player.org"] }]) {
+		assert.deepEqual((await run({ playing: film.url }, { settings })).answer, []);
+	}
+	// The page may be fine while the files come from a site that is left alone.
+	const settings = { spared: ["cdn.org"] };
+	for (const playing of [film.url, blob]) assert.deepEqual((await run({ playing }, { settings })).answer, []);
+	assert.deepEqual((await run({ playing: film.url, take: film.url }, { settings })).sent, []);
+
+	const page = "https://player.org/";
+	assert.deepEqual(await run({ playing: film.url, take: film.url }), { answer: "", sent: [[film.url, "film.mp4", page]] });
+	// The address of a stream may have been renewed since the bar was drawn.
+	const older = "https://cdn.org/master.m3u8?t=0";
+	assert.deepEqual(await run({ playing: blob, take: older }), { answer: "", sent: [[stream.url, "The crypt", page]] });
+	assert.deepEqual((await run({ playing: other, take: film.url })).sent, []);
+	const gone = await run({ playing: blob, take: "https://cdn.org/else.mp4" });
+	assert.deepEqual(gone, { answer: "The page plays something else by now.", sent: [] });
+	assert.equal((await run({ playing: film.url, take: film.url }, { status: 401 })).answer, "BloodLust does not know this browser. Enter the key from its settings.");
+});

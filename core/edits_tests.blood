@@ -561,3 +561,48 @@ test "a download whose queue is gone rests, and can be started" {
         assert w.shown(1).status is .Finished && w.wrong == ""
     }
 }
+
+test "nothing that the old address said of a file counts once its part is gone" {
+    let whole: u64 = 0
+    for seed in 0..100u64 {
+        let w = World.with(seed, Served { size: 900_000 })
+        w.web.insert(Y.clone(), Served { size: 300_000, ranges: seed % 4 < 2, tells_size: false })
+        w.send(.Offer { value: one_link(X) })
+        w.until_here(1, 1)
+        w.send(.Pause { ids: [1] })
+        w.rest()
+        // With a byte missing, the new address is asked in any case.
+        if w.shown(1).status is .Finished || w.shown(1).done < 900_000 { continue }
+        whole += 1
+        w.lose("/dl/x.bin.part")
+        w.send(.EditDownload { id: 1, change: .Url(Y) })
+        w.send(.Resume { ids: [1] })
+        w.rest()
+        assert w.wrong == "" && w.shown(1).status is .Finished && w.shown(1).size == .Some(300_000)
+    }
+    assert whole > 10
+}
+
+test "a file that is shorter than the server said has changed, and is not put behind itself" {
+    let changed: u64 = 0
+    for seed in 0..40u64 {
+        let w = World.with(seed, Served { size: 900_000, ranges: false })
+        w.gulp = 10_000
+        w.send(.Offer { value: one_link(X) })
+        w.until("its size") { w => w.e.runs.any { r => r.phase is .Fetch } }
+        let _ = w.web.modify(X) { mut s =>
+            s.size = 300_000
+            s.tells_size = false
+            s.tells_tag = false
+        }
+        w.rest()
+        assert w.wrong == ""
+        if w.shown(1).status is .Finished { continue }
+        assert w.shown(1).fault == .Some(changed_fault())
+        changed += 1
+        w.send(.Restart { ids: [1] })
+        w.rest()
+        assert w.wrong == "" && w.shown(1).status is .Finished && w.shown(1).size == .Some(300_000)
+    }
+    assert changed > 10
+}

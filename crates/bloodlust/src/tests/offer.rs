@@ -1,9 +1,12 @@
 //! What is written in the dialog for new links, and cannot be.
 
-use bloodlust_link::protocol::{DraftEdit, Event, Msg, Start};
+use bloodlust_host::Inside;
+use bloodlust_link::protocol::{Draft, DraftEdit, Event, FoundFile, Msg, Start};
 use rune::{Key, Mods};
 
 use super::hands::Hands;
+use crate::bridge::Bridge;
+use crate::dropped::{Written, read};
 
 const LARGE: (f32, f32) = (1600.0, 1000.0);
 
@@ -24,6 +27,44 @@ fn is_red(hands: &Hands, name: &str) -> bool {
     let all = hands.0.accessibility_tree().nodes;
     let own = all.iter().find(|(_, el)| el.label() == Some(name));
     own.unwrap().1.invalid().is_some()
+}
+
+#[test]
+fn only_an_empty_dialog_offers_to_open_a_file() {
+    let mut hands = Hands::on("offer", LARGE);
+    assert!(!hands.has("offer/file"));
+    let empty = Event::Draft(Some(Draft::default()));
+    hands.0.update(|state, _| {
+        state.apply(empty);
+    });
+    hands.pass();
+    assert!(hands.has("offer/file"));
+}
+
+#[test]
+fn a_file_without_links_is_told_of_in_the_dialog_that_opened_it() {
+    let mut hands = Hands::on("offer-empty", LARGE);
+    let problem = "cat.png is not a text, so there are no links in it.";
+    hands.0.update(|state, _| {
+        let written = Written {
+            text: Vec::new(),
+            problem: Some(problem.to_owned()),
+        };
+        read(state, written);
+    });
+    hands.pass();
+    let told = |hands: &Hands| {
+        let all = hands.0.elements();
+        all.iter().any(|el| el.text.as_deref() == Some(problem))
+    };
+    assert!(told(&hands));
+    // The next thing that the core says of the links takes its place.
+    let empty = Event::Draft(Some(Draft::default()));
+    hands.0.update(|state, _| {
+        state.apply(empty);
+    });
+    hands.pass();
+    assert!(!told(&hands));
 }
 
 #[test]
@@ -192,4 +233,89 @@ fn a_press_on_rename_is_enough_to_write_the_name() {
             "{sent:?}"
         );
     }
+}
+
+#[test]
+fn only_the_answer_to_the_last_question_says_what_is_in_a_zip() {
+    let mut hands = Hands::on("offer-zip", LARGE);
+    hands.0.update(|state, _| state.peek = None);
+    hands.pass();
+    hands.press("peek/zip");
+    let (number, key) = (1, 0);
+    assert_eq!(last(&mut hands), Some(Msg::LookInside { number, key }));
+    let has = |hands: &Hands, words: &str| {
+        let all = hands.0.elements();
+        all.iter().any(|el| el.text.as_deref() == Some(words))
+    };
+    let files = || {
+        let name = "a night.txt".to_owned();
+        Some(vec![Inside { name, size: 7 }])
+    };
+    // One that was asked for before the dialog was closed.
+    hands.0.update(|state, _| state.peeked(0, files()));
+    hands.pass();
+    assert!(!has(&hands, "a night.txt"));
+    hands.0.update(|state, _| state.peeked(1, files()));
+    hands.pass();
+    assert!(has(&hands, "a night.txt"));
+    // Another link has taken its place.
+    hands.0.update(|state, _| {
+        let mut draft = (**state.core.draft.as_ref().unwrap()).clone();
+        draft.items[0].key = 9;
+        state.apply(Event::Draft(Some(draft)));
+        assert!(state.peek.is_none());
+    });
+}
+
+/// Sites like to name the page about a file after it.
+#[test]
+fn a_page_with_the_name_of_a_zip_is_a_page() {
+    let mut hands = Hands::on("offer-page", LARGE);
+    hands.0.update(|state, _| {
+        let mut draft = (**state.core.draft.as_ref().unwrap()).clone();
+        draft.items[0].name = "lectures.zip".to_owned();
+        state.apply(Event::Draft(Some(draft)));
+    });
+    hands.pass();
+    assert!(hands.has("peek/deep") && !hands.has("peek/zip"));
+}
+
+#[test]
+fn the_files_of_a_page_go_into_the_dialog() {
+    let mut hands = Hands::on("offer-page", LARGE);
+    hands.press("peek/deep");
+    let (number, key, deep) = (1, 0, true);
+    let asked = Msg::FindFiles { number, key, deep };
+    assert_eq!(last(&mut hands), Some(asked));
+    let files = vec![FoundFile {
+        url: "https://example.org/a.zip".to_owned(),
+        page: "https://example.org/more".to_owned(),
+    }];
+    hands
+        .0
+        .update(|state, _| state.found_files(0, Some(Vec::new())));
+    hands.pass();
+    assert!(!hands.has("peek/deep"));
+    let found = files.clone();
+    hands.0.update(|state, _| state.found_files(1, Some(found)));
+    assert_eq!(last(&mut hands), Some(Msg::OfferFound { key, files }));
+}
+
+/// The number of the question for which somebody still looks.
+fn awaited(hands: &Hands) -> Option<u64> {
+    match hands.0.state.bridge.as_ref() {
+        Some(Bridge::Off(off)) => off.awaited.get(),
+        _ => None,
+    }
+}
+
+#[test]
+fn nobody_looks_for_a_dialog_that_is_closed() {
+    let mut hands = Hands::on("offer-page", LARGE);
+    hands.press("peek/deep");
+    assert_eq!(awaited(&hands), Some(1));
+    hands.0.update(|state, _| {
+        state.apply(Event::Draft(None));
+    });
+    assert_eq!(awaited(&hands), None);
 }

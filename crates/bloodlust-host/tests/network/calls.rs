@@ -312,7 +312,7 @@ fn every_way_to_fail_has_its_name() {
         Ok(Then::Close)
     });
     for (url, kind) in [
-        ("ftp://a.org/b".into(), TroubleKind::Address),
+        ("sftp://a.org/b".into(), TroubleKind::Address),
         ("nonsense".into(), TroubleKind::Address),
         ("http://no-such-host.invalid/".into(), TroubleKind::Name),
         (format!("http://127.0.0.1:{port}/"), TroubleKind::Refused),
@@ -325,7 +325,7 @@ fn every_way_to_fail_has_its_name() {
 }
 
 /// A certificate for `localhost` and the one of the authority that made it.
-fn certificates() -> (ServerConfig, String) {
+pub(crate) fn certificates() -> (ServerConfig, String) {
     let mut authority = CertificateParams::new(vec![]).unwrap();
     authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let key = KeyPair::generate().unwrap();

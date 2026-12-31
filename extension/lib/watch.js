@@ -2,11 +2,12 @@
 // play. It is put to sleep whenever nothing happens, so whatever has to last is in the storage.
 
 import { Door, DoorError, inWords } from "./door.js";
-import { Found, isPlaylist, media } from "./found.js";
+import { bare, behind, Found, isPlaylist, media, wish } from "./found.js";
 import { usable, withSecrets } from "./links.js";
 import { linksOnPage } from "./page.js";
-import { hostOf, staysFor } from "./rules.js";
+import { hostOf, isSpared, staysFor } from "./rules.js";
 import { load } from "./settings.js";
+import { size } from "./words.js";
 
 /** A click with the key held is for a download that begins this soon. */
 const HELD_FOR = 5000;
@@ -34,8 +35,13 @@ export function start(api, fetch = undefined) {
 	});
 
 	api.action.setBadgeBackgroundColor({ color: "#8f0808" });
-	api.runtime.onMessage.addListener((message) => {
+	api.runtime.onMessage.addListener((message, sender, answer) => {
 		if (message?.held) heldUntil = Date.now() + HELD_FOR;
+		if (typeof message?.playing !== "string") return undefined;
+		const words = message.take ? takeForBar(message, sender) : showInBar(message, sender);
+		words.then(answer, () => answer());
+		// The answer comes later.
+		return true;
 	});
 
 	api.webRequest.onBeforeRequest.addListener(
@@ -80,6 +86,32 @@ export function start(api, fetch = undefined) {
 		// Once is enough: after that the sign on the button says it.
 		if (await mark(api, trouble)) await say(api, `${trouble} The browser downloads it itself.`);
 		return false;
+	};
+
+	/** What a video plays, or nothing where BloodLust has to stay away. */
+	const played = async ({ playing }, { tab, url }) => {
+		const { bar, key, spared } = await load(api);
+		if (!bar || !key || isSpared([hostOf(tab.url), hostOf(url)], spared)) return [];
+		// The site that a file comes from may be one to leave alone, and not the page around it.
+		return behind(await found.of(tab.id), playing).filter((one) => !isSpared([hostOf(one.url)], spared));
+	};
+	const showInBar = async (message, sender) => {
+		const list = await played(message, sender);
+		return list.map((one) => ({ url: one.url, name: one.name, size: one.size === null ? "" : size(one.size) }));
+	};
+	/** Empty when BloodLust has it, or the words for why not. */
+	const takeForBar = async (message, sender) => {
+		// A stream may have been renewed meanwhile. Two films may differ in just that part.
+		const isIt = ({ url, kind }) => url === message.take || (kind === "stream" && bare(url) === bare(message.take));
+		const one = (await played(message, sender)).find(isIt);
+		if (!one) return "The page plays something else by now.";
+		const links = await withSecrets(api, [wish(one, sender.tab.title)], {
+			page: sender.url,
+			storeId: await storeOf(api, sender.tab),
+		});
+		const trouble = await offer(await load(api), links);
+		if (trouble) await mark(api, trouble);
+		return trouble ?? "";
 	};
 
 	/** What the menu was opened on, and the words for the case that there is nothing in it. */

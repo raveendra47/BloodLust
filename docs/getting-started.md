@@ -28,11 +28,14 @@ installs anything by itself.
 ## The first download
 
 Press *Add links*, or `Ctrl N` (`⌘ N` on a Mac), and paste a link, or a whole page of text with links in
-it. You can also drop links on the window, or paste them with nothing open. BloodLust asks the server for
-name and size while you look at the dialog.
+it. You can also drop links on the window, paste them with nothing open, or open a file with links in it.
+BloodLust asks the server for name and size while you look at the dialog.
 
 A row shows how much has arrived. Choose it to open the details: the rose window has a stone for every
 part of the file, lit when the part is there.
+
+To keep links for later or for another computer, choose the downloads and *Save links to a file* in their
+menu.
 
 `F1` shows all shortcuts.
 

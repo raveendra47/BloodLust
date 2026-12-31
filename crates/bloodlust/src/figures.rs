@@ -73,7 +73,8 @@ impl Units {
         let figure: f64 = figure.parse().ok()?;
         let unit = unit.trim().trim_end_matches("/s").trim_end_matches("ps");
         let bits = short_bits || unit.contains("bit") || unit.is_empty() && self.bits;
-        let step: f64 = if self.decimal || bits { 1000.0 } else { 1024.0 };
+        let binary = !self.decimal || unit.ends_with("ib");
+        let step: f64 = if binary && !bits { 1024.0 } else { 1000.0 };
         let power = match unit.chars().next() {
             None | Some('m') => 2,
             Some('b') => 0,
@@ -308,6 +309,7 @@ mod tests {
         assert_eq!(decimal.read("2.5 MB"), Some(2_500_000));
         assert_eq!(decimal.read(" 2,5"), Some(2_500_000));
         assert_eq!(binary.read("800k"), Some(819_200));
+        assert_eq!(decimal.read("2 GiB"), Some(2 << 30));
         assert_eq!(binary.read("8 Mbit/s"), Some(1_000_000));
         assert_eq!(bits.read("8"), Some(1_000_000));
         assert_eq!(decimal.read("300 B/s"), Some(300));

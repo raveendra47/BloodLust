@@ -5,7 +5,7 @@ import { Door, inWords } from "../lib/door.js";
 import { media, withFound } from "../lib/found.js";
 import { referrer, usable, withSecrets } from "../lib/links.js";
 import { staysFor } from "../lib/rules.js";
-import { DEFAULTS, readEndings, readKey, readSites } from "../lib/settings.js";
+import { DEFAULTS, load, readEndings, readKey, readSites } from "../lib/settings.js";
 import { inOrder, progress, size, state } from "../lib/words.js";
 import { browser } from "./browser.js";
 
@@ -34,6 +34,13 @@ test("each rule keeps what it is for, and nothing else", () => {
 	assert.equal(stays({}, { endings: ["tar.gz"] }), undefined);
 	assert.equal(stays({ filename: "a.ISO" }, { endings: ["iso"] }), undefined);
 	assert.equal(stays({ filename: "miso" }, { endings: ["iso"] }), "ending");
+});
+
+test("the bar over videos waits until a person turns it on, also after an update", async () => {
+	const { storage } = browser({ settings: { takes: true, hold: "altKey" } });
+	assert.equal((await load({ storage })).bar, false);
+	await storage.local.set({ bar: true });
+	assert.equal((await load({ storage })).bar, true);
 });
 
 test("lists are read in every way people write them", () => {
@@ -79,6 +86,7 @@ test("what cannot be loaded is no wish, and what is too much is counted", () => 
 	const wishes = (urls) => urls.map((url) => ({ url }));
 	const mixed = wishes(["https://a.org/1", "javascript:3", "blob:https://a.org/1", undefined, "https://a.org/1", "https://a.org/2"]);
 	assert.deepEqual(usable(mixed), { wishes: wishes(["https://a.org/1", "https://a.org/2"]), left: 0 });
+	assert.deepEqual(usable(wishes(["ftp://a.org/1", "sftp://a.org/1"])), { wishes: wishes(["ftp://a.org/1"]), left: 0 });
 	const many = wishes(Array.from({ length: 2003 }, (_, at) => `https://a.org/${at}`));
 	assert.deepEqual(usable([...many, ...many]), { wishes: many.slice(0, 2000), left: 3 });
 });

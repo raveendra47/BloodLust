@@ -22,6 +22,9 @@ pub struct Realm {
     pub last_id: u64
     /// When it was last asked for a newer version.
     pub asked_update: i64
+    /// Bytes that count for the data limit, and when the first of them came.
+    pub counted: u64
+    pub counted_since: i64
 }
 
 pub fn default_realm() -> Realm {
@@ -30,7 +33,7 @@ pub fn default_realm() -> Realm {
     let later = Queue {
         id: 100, name: "Later", at_once: 2, running: false, schedule: night, stop_when_empty: false, limit: 0, after: .Nothing,
     }
-    Realm { queues: [later], categories, sites: [], marks: [], last_id: 100, asked_update: 0 }
+    Realm { queues: [later], categories, sites: [], marks: [], last_id: 100, asked_update: 0, counted: 0, counted_since: 0 }
 }
 
 /// Name, sign and endings of the categories that there are at first.
@@ -74,6 +77,8 @@ priv fn realm_from(n: std.json.DocNode) -> Option<Realm> {
         marks: read_list(n.get("marks")?, { x => read_mark(x) })?
         last_id: whole_at(n, "lastId")?
         asked_update: n.get("askedUpdate")?.as_i64()?
+        counted: whole_at(n, "counted") ?? 0
+        counted_since: (whole_at(n, "countedSince") ?? 0).to_i64()
     }
     // Whatever somebody has done to the file: an id is never given out again.
     for q in r.queues { r.last_id = std.num.max(r.last_id, q.id) }

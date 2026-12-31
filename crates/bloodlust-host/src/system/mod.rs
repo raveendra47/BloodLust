@@ -3,9 +3,11 @@
 
 mod ending;
 mod folders;
+mod front;
 mod keyring;
 #[cfg(any(test, target_os = "macos"))]
 mod one_entry;
+mod origin;
 mod power;
 mod space;
 
@@ -23,7 +25,9 @@ pub use self::folders::Folders;
 pub(crate) use self::folders::config_dir;
 #[cfg(windows)]
 pub(crate) use self::folders::wide_text;
+pub use self::front::{middle_of_screen, to_the_top};
 pub(crate) use self::keyring::Keyring;
+pub use self::origin::came_from;
 use crate::trouble::{Result, disk, trouble};
 
 /// The name that desktops know the app by.
@@ -48,6 +52,8 @@ pub(crate) fn call(call: HostCall) -> Result<HostReply> {
         | HostCall::ProbeMedia { .. }
         | HostCall::Text { .. }
         | HostCall::Bytes { .. }
+        | HostCall::LookInside { .. }
+        | HostCall::FindFiles { .. }
         | HostCall::Keep { .. }
         | HostCall::Recall { .. } => Err(trouble(TroubleKind::Unable, "that is for the host")),
     }

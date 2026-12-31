@@ -40,6 +40,57 @@ pub(crate) async fn dial(to: &Address, proxies: &Proxies, trust: &Trust) -> Resu
         .unwrap_or_else(|_| Err(trouble(TroubleKind::Silence, "no connection in time")))
 }
 
+/// A connection that carries whatever is written into it, for those who do not speak HTTP. With it
+/// comes the address of the computer at its other end, unless a proxy is in between.
+pub(crate) async fn tunnel_raw(
+    to: &Address,
+    proxies: &Proxies,
+    trust: &Trust,
+) -> Result<(Wire, Option<SocketAddr>)> {
+    timeout(PATIENCE, reach_raw(to, proxies, trust))
+        .await
+        .unwrap_or_else(|_| Err(trouble(TroubleKind::Silence, "no connection in time")))
+}
+
+/// A connection to this very computer.
+pub(crate) async fn straight(to: SocketAddr) -> Result<Wire> {
+    let stream = timeout(PATIENCE, TcpStream::connect(to))
+        .await
+        .map_err(|_| trouble(TroubleKind::Silence, "no connection in time"))?;
+    stream.map(Wire::Plain).map_err(|error| network(&error))
+}
+
+async fn reach_raw(
+    to: &Address,
+    proxies: &Proxies,
+    trust: &Trust,
+) -> Result<(Wire, Option<SocketAddr>)> {
+    let wire = match proxies.route(to).await? {
+        Route::Direct => {
+            let stream = connect(to.host(), to.port()).await?;
+            let peer = stream.peer_addr().map_err(|error| network(&error))?;
+            return Ok((Wire::Plain(stream), Some(peer)));
+        }
+        Route::Socks { host, port, login } => {
+            let mut stream = at_proxy(connect(&host, port).await)?;
+            at_proxy(socks(&mut stream, to, login.as_ref()).await)?;
+            Wire::Plain(stream)
+        }
+        Route::Http(proxy, login) => {
+            let login = login.map_or_default(|login| basic(&login));
+            let mut stream = at_proxy(connect(proxy.host(), proxy.port()).await)?;
+            if !proxy.https() {
+                at_proxy(tunnel(&mut stream, to, &login).await)?;
+                return Ok((Wire::Plain(stream), None));
+            }
+            let mut stream = at_proxy(secure(stream, &proxy, trust).await)?;
+            at_proxy(tunnel(&mut stream, to, &login).await)?;
+            Wire::Tls(Box::new(stream))
+        }
+    };
+    Ok((wire, None))
+}
+
 async fn reach(to: &Address, proxies: &Proxies, trust: &Trust) -> Result<Dialled> {
     let direct = |wire| Dialled { wire, proxy: None };
     let stream = match proxies.route(to).await? {
@@ -187,11 +238,12 @@ async fn tunnel(
     let failed = |error: io::Error| network(&error);
     stream.write_all(ask.as_bytes()).await.map_err(failed)?;
     stream.flush().await.map_err(failed)?;
-    // The server stays silent until it is spoken to, so nothing is read here but the answer.
+    // Some servers speak first, and what they say may come together with the answer of the proxy. So
+    // not one byte is read behind the empty line.
     let mut head = [0; 8192];
     let mut length = 0;
     loop {
-        let room = head.get_mut(length..).unwrap_or_default();
+        let room = head.get_mut(length..=length).unwrap_or_default();
         let read = stream.read(room).await.map_err(failed)?;
         length += read;
         let text = head.get(..length).unwrap_or_default();

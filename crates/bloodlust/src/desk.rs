@@ -2,19 +2,26 @@
 //! copied, the start with the system, and a computer that stays awake.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use bloodlust_host::awake::Awake;
 use bloodlust_host::{notify, sound, system};
-use bloodlust_link::protocol::{Category, Download, Id, Settings, Status, Tone, Via};
+use bloodlust_link::protocol::{Category, Download, Event, Id, Omen, Settings, Status, Tone, Via};
 use rune::{ClipboardContent, CloseResponse, Tx};
 
 use crate::app::State;
-use crate::args::is_web;
+use crate::args::is_link;
+use crate::bridge::{Bridge, Incoming};
 use crate::figures;
 use crate::sounds;
 use crate::tray::Sign;
 use crate::window;
+
+/// How long the end of the program waits for a virus scanner.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(crate) struct Desk {
@@ -25,6 +32,11 @@ pub(crate) struct Desk {
     /// Whether there is a desktop at all. On some systems it may only be touched while the loop of
     /// a real window runs, so nothing here does anything without it.
     there: bool,
+    /// Those that tell the system where a file is from.
+    marking: Vec<JoinHandle<()>>,
+    /// Taken from the list while they ran. The file of one that was almost there stays, and gets
+    /// its name later.
+    left: HashMap<Id, Arc<Download>>,
 }
 
 impl Desk {
@@ -34,6 +46,20 @@ impl Desk {
             there,
             ..Self::default()
         }
+    }
+
+    /// Waits for what must not be cut off, but not for long.
+    pub(crate) fn finish(&mut self) {
+        let end = Instant::now() + PATIENCE;
+        while Instant::now() < end && self.marking.iter().any(|own| !own.is_finished()) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.marking.clear();
+    }
+
+    /// Nothing that was taken from the list can finish any more.
+    pub(crate) fn nothing_runs(&mut self) {
+        self.left.clear();
     }
 }
 
@@ -122,7 +148,8 @@ impl State {
     }
 
     /// Says what came to an end, where a person who looks elsewhere notices it.
-    pub(crate) fn announce(&self, ends: &Ends) {
+    pub(crate) fn announce(&mut self, ends: &Ends) {
+        self.tell_origins(self.files_of(&ends.finished));
         let Some(settings) = self.core.settings.as_ref().filter(|_| self.desk.there) else {
             return;
         };
@@ -145,6 +172,68 @@ impl State {
                 std::thread::spawn(move || notify::post(title, &body, &id));
             }
         }
+    }
+
+    /// These files, and where they are from.
+    fn files_of(&self, ids: &[Id]) -> Vec<(PathBuf, String)> {
+        let found = ids.iter().filter_map(|id| self.core.downloads.get(id));
+        let file = |one: &Arc<Download>| Path::new(&one.folder).join(&one.name);
+        found.map(|one| (file(one), one.url.clone())).collect()
+    }
+
+    /// Ends the core. The files are those that it finished since the window last heard of it.
+    pub(crate) fn last_files(&mut self) -> Vec<(PathBuf, String)> {
+        let mut files = Vec::new();
+        for incoming in self.bridge.take().map_or_default(Bridge::end) {
+            match incoming {
+                Incoming::Event(Event::Downloads { changed, gone }) => {
+                    let ends = ends(&self.core.downloads, &changed);
+                    self.leaves(&gone);
+                    self.core.apply(Event::Downloads { changed, gone });
+                    files.extend(self.files_of(&ends.finished));
+                }
+                Incoming::Event(Event::Omen(Omen::Finished { id, name })) => {
+                    files.extend(self.finished_after_all(id, &name));
+                }
+                _ => {}
+            }
+        }
+        files
+    }
+
+    /// Lets the system know that these files are from the network.
+    pub(crate) fn tell_origins(&mut self, files: Vec<(PathBuf, String)>) {
+        if files.is_empty() || !self.desk.there {
+            return;
+        }
+        self.desk.marking.retain(|own| !own.is_finished());
+        // A virus scanner may take its time.
+        self.desk.marking.push(std::thread::spawn(move || {
+            for (file, url) in files {
+                system::came_from(&file, &url);
+            }
+        }));
+    }
+
+    /// Keeps in mind those that are taken from the list while they run.
+    pub(crate) fn leaves(&mut self, gone: &[Id]) {
+        let runs = |own: &&Arc<Download>| {
+            matches!(
+                own.status,
+                Status::Preparing | Status::Running | Status::Finishing
+            )
+        };
+        let found = gone.iter().filter_map(|id| self.core.downloads.get(id));
+        let left = found.filter(runs).map(|own| (own.id, Arc::clone(own)));
+        self.desk.left.extend(left);
+    }
+
+    /// The file of one that is not in the list any more, and where it is from. The others are
+    /// announced when their state changes.
+    pub(crate) fn finished_after_all(&mut self, id: Id, name: &str) -> Option<(PathBuf, String)> {
+        let own = self.desk.left.remove(&id)?;
+        let is_back = self.core.downloads.contains_key(&id);
+        (!is_back).then(|| (Path::new(&own.folder).join(name), own.url.clone()))
     }
 
     /// The words of a message, and the name under which a click on it comes back.
@@ -223,32 +312,37 @@ fn start_with_system(on: bool) {
 /// The links in a copied text, when it is nothing but links to files. An address that somebody
 /// copies to send it to a friend is none of our business.
 fn files_in<'a>(text: &'a str, categories: &[Category]) -> Vec<&'a str> {
-    let known = |ending: &str| {
-        let endings = categories.iter().flat_map(|own| &own.extensions);
-        endings
-            .into_iter()
-            .any(|own| own.eq_ignore_ascii_case(ending))
-    };
     let is_file = |link: &str| {
-        let path = link.split(['?', '#']).next().unwrap_or_default();
-        let name = path
-            .splitn(4, '/')
-            .nth(3)
-            .and_then(|path| path.rsplit('/').next());
-        let ending = name.and_then(|name| name.rsplit_once('.'));
-        ending.is_some_and(|(_, ending)| known(ending))
+        let endings = categories.iter().flat_map(|own| &own.extensions);
+        is_file_with(link, endings)
     };
     let words: Vec<&str> = text.split_whitespace().collect();
-    if words.iter().all(|word| is_web(word) && is_file(word)) {
+    if words.iter().all(|word| is_link(word) && is_file(word)) {
         words
     } else {
         Vec::new()
     }
 }
 
+/// Whether an address ends like a file of these kinds.
+pub(crate) fn is_file_with<'a>(link: &str, endings: impl IntoIterator<Item = &'a String>) -> bool {
+    let path = link.split(['?', '#']).next().unwrap_or_default();
+    let name = path
+        .splitn(4, '/')
+        .nth(3)
+        .and_then(|path| path.rsplit('/').next());
+    let name = name.unwrap_or_default().to_ascii_lowercase();
+    // One may have more than one part, such as `tar.gz`.
+    let mut endings = endings.into_iter().map(|own| own.to_ascii_lowercase());
+    endings.any(|own| {
+        name.strip_suffix(&own)
+            .is_some_and(|name| name.ends_with('.'))
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use bloodlust_link::protocol::{Event, Pulse};
+    use bloodlust_link::protocol::Pulse;
     use rune::Env;
 
     use super::*;
@@ -315,6 +409,73 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_finishes_after_its_removal_is_not_forgotten() {
+        let mut state = State::new();
+        let own = |id, status| Download {
+            folder: "saved".to_owned(),
+            url: format!("https://example.org/{id}"),
+            ..of(id, status)
+        };
+        let changed = vec![own(1, Status::Finishing), own(2, Status::Paused)];
+        let gone = Vec::new();
+        state.apply(Event::Downloads { changed, gone });
+        let (changed, gone) = (Vec::new(), vec![1, 2]);
+        state.apply(Event::Downloads { changed, gone });
+        let wanted = (
+            Path::new("saved").join("a.zip"),
+            "https://example.org/1".to_owned(),
+        );
+        assert_eq!(state.finished_after_all(1, "a.zip"), Some(wanted));
+        assert_eq!(state.finished_after_all(1, "a.zip"), None);
+        assert_eq!(state.finished_after_all(2, "b.zip"), None);
+    }
+
+    fn list(changed: Vec<Download>, gone: Vec<Id>) -> Event {
+        Event::Downloads { changed, gone }
+    }
+
+    /// Whoever cancels a hundred thousand downloads has no use for them any more.
+    #[test]
+    fn what_was_cancelled_is_forgotten_when_nothing_runs() {
+        let mut state = State::new();
+        state.apply(list(vec![of(1, Status::Running)], Vec::new()));
+        state.apply(list(Vec::new(), vec![1]));
+        assert_eq!(state.desk.left.len(), 1);
+        state.apply(Event::Pulse(Pulse::default()));
+        assert!(state.desk.left.is_empty());
+    }
+
+    /// The window does not listen any more then, and the next start takes them for old ones.
+    #[test]
+    fn a_file_that_finishes_while_the_program_ends_is_not_forgotten() {
+        let mut state = State::new();
+        let own = |id, status| Download {
+            name: format!("{id}.zip"),
+            ..of(id, status)
+        };
+        let all = vec![own(1, Status::Finishing), own(2, Status::Finishing)];
+        state.apply(list(all, Vec::new()));
+        let bridge = Bridge::off();
+        let finished = |id: Id| {
+            let name = format!("{id}.zip");
+            Event::Omen(Omen::Finished { id, name })
+        };
+        for event in [
+            list(Vec::new(), vec![2]),
+            finished(2),
+            finished(1),
+            list(vec![own(1, Status::Finished)], Vec::new()),
+        ] {
+            bridge.say(Incoming::Event(event));
+        }
+        state.bridge = Some(bridge);
+        let files = state.last_files().into_iter().map(|(file, _)| file);
+        let files: Vec<_> = files.collect();
+        assert_eq!(files, [Path::new("2.zip"), Path::new("1.zip")]);
+        assert!(state.bridge.is_none());
+    }
+
+    #[test]
     fn only_links_to_files_are_worth_a_question() {
         let categories = [Category {
             extensions: vec!["iso".to_owned(), "zip".to_owned()],
@@ -337,5 +498,8 @@ mod tests {
         ] {
             assert_eq!(of(text), 0, "{text}");
         }
+        let packed = ["tar.gz".to_owned()];
+        assert!(is_file_with("https://example.org/a.Tar.gz?b", &packed));
+        assert!(!is_file_with("https://example.org/a.gz", &packed));
     }
 }

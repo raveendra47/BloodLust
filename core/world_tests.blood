@@ -81,6 +81,8 @@ pub struct World {
     /// Of a hundred things, how many go wrong.
     trouble: u64 = 0
     web: Map<str, Served> = Map.new()
+    /// What was asked for to see what is behind a link.
+    peeks: Vec<Request> = []
     /// No time passes and no lane goes on, but for a test that says so.
     frozen: bool = false
     /// How much comes at once, at most.
@@ -251,6 +253,7 @@ fn event_words(event: Event) -> str {
             out
         }
         .Order(ids) => "order $ids"
+        .Draft(.None) => "the question is over"
         .Notice { value } => value.message.clone()
         .Vein(.Open { flow, path, .. }) => "open $flow $path"
         .Vein(.Draw { flow, lane, from, until, .. }) => "draw $flow $lane $from $until"
@@ -292,8 +295,9 @@ pub fn World.check(mut w: World) {
 pub fn World.count_places(mut w: World, queue: u64, places: u32) {
     let runs = w.e.runs.count { r => r.queue == queue }
     if runs > std.num.max(places.to_u64(), w.taken.get_cloned(queue) ?? 0) { w.blame("$runs run in queue $queue, which has $places places") }
-    let may_start = w.e.leave_at is .None && w.e.network_known()
-    if may_start && runs < places.to_u64() && w.e.list.next_waiting(queue) is .Some(id) { w.blame("$id waits in queue $queue, where only $runs of $places places are taken") }
+    // With the data limit reached, a free place is no reason to start.
+    let may_start = w.e.leave_at is .None && w.e.network_known() && !w.e.quota_is_used()
+    if may_start && runs < places.to_u64() && w.e.list.next_waiting(queue) is .Some(id) && !w.e.would_starve(id) { w.blame("$id waits in queue $queue, where only $runs of $places places are taken") }
     w.taken.insert(queue, runs)
 }
 
@@ -464,6 +468,10 @@ pub fn World.answer(mut w: World, move call: HostCall) -> HostReply {
             if secret.is_empty() { let _ = w.secrets.remove(name) } else { w.secrets.insert(name, secret) }
             .Done
         }
+        .LookInside { request, .. } | .FindFiles { request, .. } => {
+            w.peeks.push(request)
+            .Done
+        }
         .Recall { name } => .Secret { secret: w.secrets.get_cloned(name) ?? "" }
         .Leave { after } => {
             w.left.push(after)
@@ -537,9 +545,12 @@ pub fn World.do_order(mut w: World, move order: VeinOrder) {
     }
 }
 
+/// With a cipher it is counted in bytes that were written.
+priv fn WorldLane.place(l: WorldLane) -> Place { Place { flow: l.flow, lane: l.lane, at: if l.cipher { l.at - l.from } else { l.at } } }
+
 pub fn World.end_lane(mut w: World, i: u64, move end: End) {
     let l = w.lanes.swap_remove(i) catch { NotFound => return }
-    let place = Place { flow: l.flow, lane: l.lane, at: if l.cipher { l.at - l.from } else { l.at } }
+    let place = l.place()
     if w.flows.find_index({ f => f.flow == l.flow }) is .Some(n) { w.flows[n].ended.push(place) }
     let full = l.at == l.until
     if full { w.lingering = .Some(l.tag) }
@@ -549,7 +560,7 @@ pub fn World.end_lane(mut w: World, i: u64, move end: End) {
 /// Bytes come in on one lane.
 pub fn World.flow_on(mut w: World, i: u64) {
     let l: view WorldLane = w.lanes[i]
-    let (flow, lane, tag, from, at, until, to) = (l.flow, l.lane, l.tag, l.from, l.at, l.until, l.to)
+    let (flow, tag, from, at, until, to) = (l.flow, l.tag, l.from, l.at, l.until, l.to)
     if w.is_unlucky() { return w.end_lane(i, .Failed(trouble_with(.Cut, .None))) }
     let left = until - at
     let more = std.num.min(w.gulp, if left <= 1_000 || w.pick(3) == 0 { left } else { 1 + w.pick(left) })
@@ -557,7 +568,7 @@ pub fn World.flow_on(mut w: World, i: u64) {
     w.on_file(path) { mut file => file.write(Bit { from: to + (at - from), until: to + (at - from) + more, tag, source: at, flow }) }
     if w.disk.get_view(w.key(path)) is .Some(file) && file.clash { w.blame("two lanes have written $path at $at") }
     w.lanes[i].at = at + more
-    if more > 0 && w.pick(2) == 0 { w.reports.push(.Moved([Place { flow, lane, at: at + more }])) }
+    if more > 0 && w.pick(2) == 0 { w.reports.push(.Moved([w.lanes[i].place()])) }
     if at + more == until { w.end_lane(i, .Full) }
 }
 
