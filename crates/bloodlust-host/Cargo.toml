@@ -12,6 +12,7 @@ aes.workspace = true
 bloodlust-link.workspace = true
 httparse.workspace = true
 httpdate.workspace = true
+rcgen.workspace = true
 rune.workspace = true
 rune-deflate.workspace = true
 rune-notify.workspace = true
@@ -47,7 +48,6 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-rcgen.workspace = true
 # Rune's debug checks do not compile without it.
 rune = { workspace = true, features = ["devtools"] }
 socket2.workspace = true

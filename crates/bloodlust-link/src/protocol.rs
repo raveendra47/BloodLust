@@ -894,7 +894,7 @@ pub enum HostCall {
     Look { request: Request },
     /// Resolve a web video/audio page via `yt-dlp`. Answered with [`HostReply::Media`],
     /// [`HostReply::Done`] when unsupported, or [`HostReply::Failed`].
-    ProbeMedia { request: Request },
+    ProbeMedia { id: u64, request: Request },
     /// Fetch a small text, `limit` bytes at most. Answered with [`HostReply::Text`].
     Text { request: Request, limit: u64 },
     /// The same for bytes that are no text, such as the key of a stream. Answered with
@@ -1077,6 +1077,8 @@ pub enum VeinOrder {
     Trim { flow: u64, lane: u64, until: u64 },
     /// End this lane. Answered with [`VeinReport::Ended`].
     Halt { flow: u64, lane: u64 },
+    /// Stop an in-flight [`HostCall::ProbeMedia`] call and its process tree. No report.
+    CancelProbe { id: u64 },
     /// End all lanes, bring everything to the disk and close the file. With `length`, cut it to that
     /// first. Answered with [`VeinReport::Closed`], after the last word about each lane.
     Close { flow: u64, length: Option<u64> },

@@ -9,15 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bloodlust_link::protocol::{Network, Request, TroubleKind};
 
-use crate::http::{Address, is_harmless};
+use crate::http::is_harmless;
 use crate::trouble::{Result, trouble};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Permission-restricted temporary config/cookie/netrc files cleaned up on drop.
+/// Permission-restricted temporary config and ephemeral CA cert files cleaned up on drop.
 pub(super) struct SessionFiles {
     dir: PathBuf,
     config: PathBuf,
+    ca_cert: PathBuf,
 }
 
 impl SessionFiles {
@@ -25,6 +26,7 @@ impl SessionFiles {
         request: &Request,
         network: &Network,
         proxy_url: &str,
+        ca_pem: &str,
         data_dir: Option<&Path>,
     ) -> Result<Self> {
         let base = data_dir.map_or_else(env::temp_dir, |dir| dir.join("tmp"));
@@ -37,15 +39,21 @@ impl SessionFiles {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = base.join(format!("bloodlust-media-{}-{seq}", std::process::id()));
         create_private_dir(&dir)?;
+        let session = Self {
+            config: dir.join("yt-dlp.conf"),
+            ca_cert: dir.join("ca.pem"),
+            dir,
+        };
 
-        let origin = Address::parse(&request.url).ok();
+        write_private_file(&session.ca_cert, ca_pem.as_bytes())?;
+
         let mut lines = Vec::new();
         lines.push(format!("--proxy {}", quote_arg(proxy_url)));
+        // Use the per-job CA via SSL_CERT_FILE instead of bundled certifi; upstream TLS
+        // verification (including system roots and trust_all) is enforced by MediaProxy.
+        lines.push("--compat-options no-certifi".to_owned());
         if network.patience > 0 {
             lines.push(format!("--socket-timeout {}", network.patience));
-        }
-        if network.trust_all {
-            lines.push("--no-check-certificates".to_owned());
         }
 
         let user_agent = request
@@ -62,24 +70,8 @@ impl SessionFiles {
             lines.push(format!("--user-agent {}", quote_arg(ua)));
         }
 
-        if let Ok(page) = Address::parse(&request.referrer)
-            && let Some(ref dest) = origin
-            && (dest.https() || !page.https())
-        {
-            let scheme = if page.https() { "https" } else { "http" };
-            let path = if page.origin() == dest.origin() {
-                page.target()
-            } else {
-                "/".to_owned()
-            };
-            let referer = format!("{scheme}://{}{path}", page.authority());
-            if !referer.contains(['\r', '\n', '\0']) {
-                lines.push(format!("--referer {}", quote_arg(&referer)));
-            }
-        }
-
-        // Only harmless headers may be passed globally to yt-dlp. Secret/custom headers
-        // are never passed via --add-header so they cannot leak to third-party hosts (CWE-201).
+        // Only harmless headers may be passed globally to yt-dlp. Referer, Cookie, Authorization,
+        // and custom headers are injected per-destination by MediaProxy (never globally).
         for header in &request.headers {
             if header.name.contains(['\r', '\n', '\0'])
                 || header.value.contains(['\r', '\n', '\0'])
@@ -94,44 +86,18 @@ impl SessionFiles {
             }
         }
 
-        // For HTTPS requests, pass host-scoped Cookie and Basic auth credentials through
-        // private files so yt-dlp restricts them to the owning host and never puts them in argv.
-        if let Some(ref orig) = origin
-            && orig.https()
-        {
-            if let Some(cookies_text) = build_host_cookies(orig, request) {
-                let cookies_path = dir.join("cookies.txt");
-                write_private_file(&cookies_path, cookies_text.as_bytes())?;
-                lines.push(format!(
-                    "--cookies {}",
-                    quote_arg(&cookies_path.to_string_lossy())
-                ));
-            }
-            if !request.user.is_empty() && !request.user.contains(['\r', '\n', '\0']) {
-                let netrc_path = dir.join("netrc");
-                let netrc = format!(
-                    "machine {} login {} password {}\n",
-                    orig.host(),
-                    request.user.replace(['\r', '\n', ' '], ""),
-                    request.password.replace(['\r', '\n'], ""),
-                );
-                write_private_file(&netrc_path, netrc.as_bytes())?;
-                lines.push(format!(
-                    "--netrc-location {}",
-                    quote_arg(&netrc_path.to_string_lossy())
-                ));
-            }
-        }
-
-        let config = dir.join("yt-dlp.conf");
         let content = format!("{}\n", lines.join("\n"));
-        write_private_file(&config, content.as_bytes())?;
+        write_private_file(&session.config, content.as_bytes())?;
 
-        Ok(Self { dir, config })
+        Ok(session)
     }
 
     pub(super) fn config_path(&self) -> &Path {
         &self.config
+    }
+
+    pub(super) fn ca_cert_path(&self) -> &Path {
+        &self.ca_cert
     }
 }
 
@@ -143,40 +109,6 @@ impl Drop for SessionFiles {
 
 fn quote_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-fn build_host_cookies(origin: &Address, request: &Request) -> Option<String> {
-    let mut lines = Vec::new();
-    let secure = if origin.https() { "TRUE" } else { "FALSE" };
-    for header in &request.headers {
-        if !header.name.eq_ignore_ascii_case("cookie") {
-            continue;
-        }
-        for pair in header.value.split(';') {
-            let trimmed = pair.trim();
-            if let Some((name, val)) = trimmed.split_once('=') {
-                let name = name.trim();
-                let val = val.trim();
-                if !name.is_empty()
-                    && !name.contains(['\t', '\r', '\n'])
-                    && !val.contains(['\t', '\r', '\n'])
-                {
-                    lines.push(format!(
-                        "{}\tFALSE\t/\t{secure}\t0\t{name}\t{val}",
-                        origin.host()
-                    ));
-                }
-            }
-        }
-    }
-    if lines.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "# Netscape HTTP Cookie File\n{}\n",
-            lines.join("\n")
-        ))
-    }
 }
 
 fn create_private_dir(path: &Path) -> Result<()> {
@@ -390,17 +322,25 @@ mod tests {
             patience: 15,
             trust_all: false,
         };
-        let session =
-            SessionFiles::create(&request, &network, "http://bl:tok@127.0.0.1:9999", None)?;
+        let session = SessionFiles::create(
+            &request,
+            &network,
+            "http://bl:tok@127.0.0.1:9999",
+            "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
+            None,
+        )?;
         let conf = fs::read_to_string(session.config_path())
             .map_err(|err| trouble(TroubleKind::Disk, err.to_string()))?;
         assert!(!conf.contains("super-secret"));
         assert!(!conf.contains("secret-password"));
         assert!(!conf.contains("sid=abc123"));
+        assert!(!conf.contains("--referer"));
+        assert!(!conf.contains("--cookies"));
+        assert!(!conf.contains("--netrc-location"));
+        assert!(conf.contains("--compat-options no-certifi"));
         assert!(conf.contains("--add-header 'Accept-Language:en-US'"));
-        assert!(conf.contains("--cookies "));
-        assert!(conf.contains("--netrc-location "));
         assert!(conf.contains("--socket-timeout 15"));
+        assert!(session.ca_cert_path().is_file());
         Ok(())
     }
 }

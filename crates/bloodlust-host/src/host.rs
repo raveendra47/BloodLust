@@ -1,8 +1,9 @@
 //! What the window's side of the core's work is done with.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use bloodlust_link::protocol::{
@@ -13,7 +14,8 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::Mutex;
 
 use crate::http::{Http, Part, Reply};
-use crate::media;
+use crate::lock;
+use crate::media::{self, MediaStop};
 use crate::system::{self, Keyring};
 use crate::trouble::{Result, trouble, unwanted};
 use crate::veins::Veins;
@@ -31,6 +33,8 @@ pub struct Host {
     keyring: Arc<Mutex<Keyring>>,
     /// Where BloodLust keeps its data and optional helper tools.
     data: Arc<PathBuf>,
+    /// Active `ProbeMedia` subprocess handles, cancelled on `CancelProbe` or `Host::drop`.
+    probes: Arc<StdMutex<HashMap<u64, MediaStop>>>,
     /// Always there until the drop, which takes it.
     runtime: Option<Runtime>,
 }
@@ -75,12 +79,19 @@ impl Host {
             http,
             keyring: Arc::new(Mutex::new(Keyring::open(data))),
             data: data_dir,
+            probes: Arc::new(StdMutex::new(HashMap::new())),
             runtime: Some(runtime),
         })
     }
 
     /// Hands work to the veins and returns at once.
     pub fn order(&self, order: VeinOrder) {
+        if let VeinOrder::CancelProbe { id } = order {
+            if let Some(stop) = lock(&self.probes).remove(&id) {
+                stop.halt();
+            }
+            return;
+        }
         self.veins.order(order);
     }
 
@@ -93,16 +104,22 @@ impl Host {
         let http = Arc::clone(&self.http);
         let keyring = Arc::clone(&self.keyring);
         let data = Arc::clone(&self.data);
+        let probes = Arc::clone(&self.probes);
         runtime.spawn(async move {
             let done = match call {
                 HostCall::Look { request } => look(&http, &request).await.map(HostReply::Answer),
-                HostCall::ProbeMedia { request } => {
+                HostCall::ProbeMedia { id, request } => {
                     let handle = tokio::runtime::Handle::current();
-                    wait_for(move || {
-                        let found = media::probe(&request, Some(data.as_path()), &http, &handle)?;
+                    let stop = MediaStop::new();
+                    lock(&probes).insert(id, stop.clone());
+                    let result = wait_for(move || {
+                        let found =
+                            media::probe(&request, Some(data.as_path()), &http, &handle, &stop)?;
                         Ok(found.map_or(HostReply::Done, HostReply::Media))
                     })
-                    .await
+                    .await;
+                    lock(&probes).remove(&id);
+                    result
                 }
                 HostCall::Text { request, limit } => {
                     fetch(&http, &request, limit)
@@ -141,6 +158,10 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        let active: Vec<MediaStop> = lock(&self.probes).drain().map(|(_, stop)| stop).collect();
+        for stop in active {
+            stop.halt();
+        }
         self.veins.close(PATIENCE);
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_timeout(Duration::from_millis(100));

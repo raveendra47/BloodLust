@@ -40,35 +40,6 @@ pub(crate) async fn dial(to: &Address, proxies: &Proxies, trust: &Trust) -> Resu
         .unwrap_or_else(|_| Err(trouble(TroubleKind::Silence, "no connection in time")))
 }
 
-/// Opens a raw stream to `to` (Direct, SOCKS5, or upstream HTTP CONNECT), leaving TLS to the caller.
-pub(crate) async fn tunnel_raw(to: &Address, proxies: &Proxies, trust: &Trust) -> Result<Wire> {
-    timeout(PATIENCE, reach_raw(to, proxies, trust))
-        .await
-        .unwrap_or_else(|_| Err(trouble(TroubleKind::Silence, "no connection in time")))
-}
-
-async fn reach_raw(to: &Address, proxies: &Proxies, trust: &Trust) -> Result<Wire> {
-    match proxies.route(to).await? {
-        Route::Direct => Ok(Wire::Plain(connect(to.host(), to.port()).await?)),
-        Route::Socks { host, port, login } => {
-            let mut stream = at_proxy(connect(&host, port).await)?;
-            at_proxy(socks(&mut stream, to, login.as_ref()).await)?;
-            Ok(Wire::Plain(stream))
-        }
-        Route::Http(proxy, login) => {
-            let login = login.map_or_default(|login| basic(&login));
-            let mut stream = at_proxy(connect(proxy.host(), proxy.port()).await)?;
-            if !proxy.https() {
-                at_proxy(tunnel(&mut stream, to, &login).await)?;
-                return Ok(Wire::Plain(stream));
-            }
-            let mut stream = at_proxy(secure(stream, &proxy, trust).await)?;
-            at_proxy(tunnel(&mut stream, to, &login).await)?;
-            Ok(Wire::Tls(Box::new(stream)))
-        }
-    }
-}
-
 async fn reach(to: &Address, proxies: &Proxies, trust: &Trust) -> Result<Dialled> {
     let direct = |wire| Dialled { wire, proxy: None };
     let stream = match proxies.route(to).await? {

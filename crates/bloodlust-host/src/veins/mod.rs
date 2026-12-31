@@ -195,6 +195,7 @@ impl Veins {
                 }
                 shared.leave(flow, Leaving::Close { length });
             }
+            VeinOrder::CancelProbe { .. } => {}
             VeinOrder::Limit { group, rate } => shared.groups.limit(group, rate),
             VeinOrder::Network(network) => shared.http.set(network),
         }

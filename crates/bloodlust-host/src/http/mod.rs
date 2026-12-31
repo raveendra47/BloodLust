@@ -28,7 +28,6 @@ use self::pool::{Pool, Pooled};
 use self::proxy::Proxies;
 use self::trust::Trust;
 pub(crate) use self::trust::provider;
-pub(crate) use self::wire::Wire;
 use crate::lock;
 use crate::trouble::{Result, network, trouble, unwanted};
 
@@ -119,12 +118,6 @@ impl Http {
     pub(crate) async fn dial_plain(&self, to: &Address) -> Result<Dialled> {
         let net = Arc::clone(&lock(&self.net));
         dial::dial(to, &net.proxies, &net.trust).await
-    }
-
-    /// Opens a raw TCP/CONNECT tunnel to `to` through the active proxy rules without wrapping TLS.
-    pub(crate) async fn dial_tunnel(&self, to: &Address) -> Result<Wire> {
-        let net = Arc::clone(&lock(&self.net));
-        dial::tunnel_raw(to, &net.proxies, &net.trust).await
     }
 
     /// Asks, follows redirects, and gives back the last answer whatever its status.

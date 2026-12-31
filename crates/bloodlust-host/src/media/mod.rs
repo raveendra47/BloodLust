@@ -14,9 +14,11 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use bloodlust_link::protocol::{MediaInfo, Request, TroubleKind};
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 
 use self::proxy::MediaProxy;
 use self::session::{ProcessKiller, SessionFiles, configure_child};
@@ -31,6 +33,10 @@ const PROGRESS_PREFIX: &str = "BLOODLUST_PROG|";
 const MAX_ERR_LINES: usize = 20;
 /// Maximum bytes accepted from `yt-dlp --dump-single-json`.
 const MAX_PROBE_BYTES: usize = 32 * 1024 * 1024;
+/// Minimum overall deadline for a single `yt-dlp --dump-single-json` probe.
+const MIN_PROBE_DEADLINE: Duration = Duration::from_secs(45);
+/// Maximum overall deadline for a single `yt-dlp --dump-single-json` probe.
+const MAX_PROBE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// Located external helper binaries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,9 +126,13 @@ pub(crate) fn probe(
     data_dir: Option<&Path>,
     http: &Arc<Http>,
     runtime: &Handle,
+    stop: &MediaStop,
 ) -> Result<Option<MediaInfo>> {
     if !is_http_url(&request.url) {
         return Ok(None);
+    }
+    if stop.is_halted() {
+        return Err(trouble(TroubleKind::Cut, "halted"));
     }
     let tools = Tools::locate(data_dir);
     let Some(yt_dlp) = tools.yt_dlp.as_deref() else {
@@ -131,11 +141,17 @@ pub(crate) fn probe(
 
     let proxy = MediaProxy::start(runtime, Arc::clone(http), request.clone(), None)?;
     let network = http.network();
-    let config = SessionFiles::create(request, &network, &proxy.url(), data_dir)?;
+    let config = SessionFiles::create(request, &network, &proxy.url(), proxy.ca_pem(), data_dir)?;
+    let deadline = Duration::from_secs(u64::from(network.patience).saturating_mul(3))
+        .clamp(MIN_PROBE_DEADLINE, MAX_PROBE_DEADLINE);
 
     let mut command = Command::new(yt_dlp);
     configure_child(&mut command);
     command
+        .env("SSL_CERT_FILE", config.ca_cert_path())
+        .env("REQUESTS_CA_BUNDLE", config.ca_cert_path())
+        .env("CURL_CA_BUNDLE", config.ca_cert_path())
+        .arg("--ignore-config")
         .arg("--config-locations")
         .arg(config.config_path())
         .arg("--dump-single-json")
@@ -159,6 +175,27 @@ pub(crate) fn probe(
         )
     })?;
     let killer = ProcessKiller::attach(&child);
+    if !stop.attach(killer) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(trouble(TroubleKind::Cut, "halted"));
+    }
+
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let watchdog = {
+        let stop = stop.clone();
+        let timed_out = Arc::clone(&timed_out);
+        runtime.spawn(async move {
+            tokio::select! {
+                _ = done_rx => {}
+                () = tokio::time::sleep(deadline) => {
+                    timed_out.store(true, Ordering::SeqCst);
+                    stop.halt();
+                }
+            }
+        })
+    };
 
     let stdout = child
         .stdout
@@ -170,23 +207,32 @@ pub(crate) fn probe(
         .ok_or_else(|| trouble(TroubleKind::Unable, "yt-dlp stderr unavailable"))?;
 
     let err_reader = thread::spawn(move || read_tail_lines(BufReader::new(stderr)));
-    let raw_json = match read_bounded(stdout, MAX_PROBE_BYTES) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            killer.kill_tree();
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = err_reader.join();
-            return Err(err);
-        }
-    };
-    let status = child
-        .wait()
-        .map_err(|err| trouble(TroubleKind::Unable, format!("yt-dlp wait failed: {err}")))?;
+    let raw_result = read_bounded(stdout, MAX_PROBE_BYTES, stop);
+    if raw_result.is_err() || stop.is_halted() {
+        stop.halt();
+        let _ = child.kill();
+    }
+    let status = child.wait();
     let err_lines = err_reader.join().unwrap_or_default();
-    drop(killer);
+    let _ = done_tx.send(());
+    watchdog.abort();
+    stop.detach();
     drop(config);
     drop(proxy);
+
+    if timed_out.load(Ordering::SeqCst) {
+        return Err(trouble(
+            TroubleKind::Silence,
+            "yt-dlp metadata probe timed out",
+        ));
+    }
+    if stop.is_halted() {
+        return Err(trouble(TroubleKind::Cut, "halted"));
+    }
+
+    let raw_json = raw_result?;
+    let status =
+        status.map_err(|err| trouble(TroubleKind::Unable, format!("yt-dlp wait failed: {err}")))?;
 
     if !status.success() {
         let joined = err_lines.join(" | ");
@@ -194,7 +240,7 @@ pub(crate) fn probe(
             return Ok(None);
         }
         return Err(trouble(
-            TroubleKind::Unable,
+            classify_ytdlp_error(&joined),
             if joined.is_empty() {
                 format!("yt-dlp exited with {status}")
             } else {
@@ -241,12 +287,22 @@ pub(crate) fn download(
 
     let proxy = MediaProxy::start(runtime, Arc::clone(http), job.request.clone(), Some(share))?;
     let network = http.network();
-    let config = SessionFiles::create(&job.request, &network, &proxy.url(), data_dir)?;
+    let config = SessionFiles::create(
+        &job.request,
+        &network,
+        &proxy.url(),
+        proxy.ca_pem(),
+        data_dir,
+    )?;
 
     let output_template = stage_dir.join("media.%(ext)s");
     let mut command = Command::new(yt_dlp);
     configure_child(&mut command);
     command
+        .env("SSL_CERT_FILE", config.ca_cert_path())
+        .env("REQUESTS_CA_BUNDLE", config.ca_cert_path())
+        .env("CURL_CA_BUNDLE", config.ca_cert_path())
+        .arg("--ignore-config")
         .arg("--config-locations")
         .arg(config.config_path())
         .arg("--no-playlist")
@@ -377,7 +433,7 @@ pub(crate) fn download(
     if !status.success() {
         let joined = err_lines.join(" | ");
         return Err(trouble(
-            TroubleKind::Unable,
+            classify_ytdlp_error(&joined),
             if joined.is_empty() {
                 format!("yt-dlp exited with {status}")
             } else {
@@ -519,13 +575,103 @@ fn is_unsupported_error(stderr: &str) -> bool {
     lower.contains("unsupported url") || lower.contains("no video formats found")
 }
 
-fn read_bounded(mut reader: impl Read, limit: usize) -> Result<Vec<u8>> {
+/// Maps `yt-dlp` stderr text to retryable network/server kinds vs. final failures.
+fn classify_ytdlp_error(stderr: &str) -> TroubleKind {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("certificate verify failed")
+        || lower.contains("self-signed certificate")
+        || lower.contains("self signed certificate")
+        || lower.contains("unable to get local issuer certificate")
+        || lower.contains("ssl: cert")
+    {
+        return TroubleKind::Certificate;
+    }
+    if lower.contains("no space left on device") || lower.contains("disk full") {
+        return TroubleKind::DiskFull;
+    }
+    if lower.contains("permission denied") || lower.contains("access is denied") {
+        return TroubleKind::Denied;
+    }
+    if lower.contains("http error 429")
+        || lower.contains("http error 500")
+        || lower.contains("http error 502")
+        || lower.contains("http error 503")
+        || lower.contains("http error 504")
+        || lower.contains("too many requests")
+        || lower.contains("service unavailable")
+        || lower.contains("bad gateway")
+        || lower.contains("gateway timeout")
+        || lower.contains("internal server error")
+    {
+        return TroubleKind::Status;
+    }
+    if lower.contains("http error 401")
+        || lower.contains("http error 403")
+        || lower.contains("http error 404")
+        || lower.contains("http error 410")
+        || lower.contains("private video")
+        || lower.contains("video unavailable")
+        || lower.contains("login required")
+        || lower.contains("drm protected")
+        || lower.contains("requested format is not available")
+    {
+        return TroubleKind::Unable;
+    }
+    if lower.contains("proxyerror")
+        || lower.contains("proxy error")
+        || lower.contains("407 proxy")
+        || lower.contains("tunnel connection failed")
+    {
+        return TroubleKind::Proxy;
+    }
+    if lower.contains("timed out") || lower.contains("timeout") || lower.contains("time out") {
+        return TroubleKind::Silence;
+    }
+    if lower.contains("getaddrinfo failed")
+        || lower.contains("name or service not known")
+        || lower.contains("temporary failure in name resolution")
+        || lower.contains("nodename nor servname")
+        || lower.contains("failed to resolve")
+    {
+        return TroubleKind::Name;
+    }
+    if lower.contains("connection refused")
+        || lower.contains("errno 111")
+        || lower.contains("winerror 10061")
+    {
+        return TroubleKind::Refused;
+    }
+    if lower.contains("connection reset")
+        || lower.contains("connection aborted")
+        || lower.contains("remotedisconnected")
+        || lower.contains("remote end closed")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("incomplete read")
+        || lower.contains("chunkedencodingerror")
+        || lower.contains("network is unreachable")
+        || lower.contains("unable to download webpage")
+        || lower.contains("urlopen error")
+    {
+        return TroubleKind::Cut;
+    }
+    TroubleKind::Unable
+}
+
+fn read_bounded(mut reader: impl Read, limit: usize, stop: &MediaStop) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     let mut chunk = [0_u8; 16 * 1024];
     loop {
-        let n = reader
-            .read(&mut chunk)
-            .map_err(|err| trouble(TroubleKind::Unable, format!("read failed: {err}")))?;
+        if stop.is_halted() {
+            return Err(trouble(TroubleKind::Cut, "halted"));
+        }
+        let n = match reader.read(&mut chunk) {
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(trouble(TroubleKind::Unable, format!("read failed: {err}")));
+            }
+        };
         if n == 0 {
             return Ok(buf);
         }
@@ -604,5 +750,43 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert_eq!(lines.first().map(String::as_str), Some("first line"));
         assert_eq!(lines.last().map(String::as_str), Some("last line"));
+    }
+
+    #[test]
+    fn classifies_retryable_and_final_ytdlp_errors() {
+        assert_eq!(
+            classify_ytdlp_error(
+                "ERROR: Unable to download webpage: HTTP Error 503: Service Unavailable"
+            ),
+            TroubleKind::Status
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: HTTP Error 429: Too Many Requests"),
+            TroubleKind::Status
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: [Errno 104] Connection reset by peer"),
+            TroubleKind::Cut
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Read timed out"),
+            TroubleKind::Silence
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Failed to resolve host: getaddrinfo failed"),
+            TroubleKind::Name
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: SSL: CERTIFICATE_VERIFY_FAILED"),
+            TroubleKind::Certificate
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Unable to download webpage: HTTP Error 404: Not Found"),
+            TroubleKind::Unable
+        );
+        assert_eq!(
+            classify_ytdlp_error("ERROR: Requested format is not available"),
+            TroubleKind::Unable
+        );
     }
 }

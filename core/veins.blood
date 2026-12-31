@@ -257,6 +257,14 @@ priv fn Engine.media_ended(mut e: Engine, i: u64, lane: u64, at: u64, move end: 
             m.done = at
             m.total = .Some(at)
             m.finished = true
+            let done_spans: Vec<Span> = if at > 0 { [Span { from: 0, until: at }] } else { [] }
+            e.runs[i].plan = plan_of(.Some(at), done_spans)
+            e.runs[i].length = at
+            e.list.change(e.runs[i].id) { mut item =>
+                item.view.size = .Some(at)
+                item.view.done = at
+                item.spans = done_spans.clone()
+            }
         }
         .Halted => {}
         .Failed(trouble) => { m.failed = .Some(move trouble) }

@@ -190,6 +190,14 @@ pub fn World.do_job_of(mut w: World, lane: u64, move job: Job) {
             }
             if !(w.disk.keys().any { p => folder_of(p) == w.key(path) }) { let _ = w.folders.remove(path) }
         }
+        .DropMedia { path } => {
+            for p in w.disk.keys() {
+                if folder_of(p) != w.key(path) || !is_media_artifact(leaf_of(p)) { continue }
+                w.must_be_closed(p)
+                let _ = w.take_file(p)
+            }
+            if !(w.disk.keys().any { p => folder_of(p) == w.key(path) }) { let _ = w.folders.remove(path) }
+        }
         .Move { id, own, folder, name } => {
             let from = own.path.clone()
             if !(w.sight(from) is .Some(seen) && own.sign.fits(seen)) { return w.done[lane].push(.Moved { id, end: .None }) }

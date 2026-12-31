@@ -91,6 +91,7 @@ fn build_formats(info: &RawInfo, has_ffmpeg: bool) -> Vec<MediaFormat> {
     let mut best_audio_tbr: f64 = -1.0;
     let mut heights: BTreeMap<u32, Option<u64>> = BTreeMap::new();
     let mut single_file_tiers: BTreeMap<u32, (String, Option<u64>)> = BTreeMap::new();
+    let mut best_combined: Option<(String, Option<u64>)> = None;
     let mut any_video = false;
 
     for format in &info.formats {
@@ -103,6 +104,20 @@ fn build_formats(info: &RawInfo, has_ffmpeg: bool) -> Vec<MediaFormat> {
         }
         if format.has_video() {
             any_video = true;
+            if format.has_audio()
+                && let Some(ext) = format.clean_ext()
+            {
+                let size = format.estimated_size();
+                let replace = match &best_combined {
+                    None => true,
+                    Some((cur_ext, cur_size)) => {
+                        (ext == "mp4" && cur_ext != "mp4") || (ext == *cur_ext && size > *cur_size)
+                    }
+                };
+                if replace {
+                    best_combined = Some((ext, size));
+                }
+            }
             if let Some(height) = format.height {
                 if has_ffmpeg || format.has_audio() {
                     let size = format.estimated_size();
@@ -170,7 +185,13 @@ fn build_formats(info: &RawInfo, has_ffmpeg: bool) -> Vec<MediaFormat> {
         return out;
     }
 
-    let top_single = single_file_tiers.values().next_back();
+    let top_single = single_file_tiers
+        .values()
+        .next_back()
+        .or(best_combined.as_ref());
+    if !has_ffmpeg && !info.formats.is_empty() && top_single.is_none() {
+        return out;
+    }
     let best_ext = if has_ffmpeg {
         "mp4".to_owned()
     } else if let Some((ext, _)) = top_single {
@@ -182,14 +203,21 @@ fn build_formats(info: &RawInfo, has_ffmpeg: bool) -> Vec<MediaFormat> {
             .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
             .unwrap_or_else(|| "mp4".to_owned())
     };
-    let top_size = heights
-        .values()
-        .next_back()
-        .copied()
-        .flatten()
-        .map(|video| video.saturating_add(best_audio_size.unwrap_or(0)))
-        .or(info.filesize)
-        .or(info.filesize_approx);
+    let top_size = if has_ffmpeg {
+        heights
+            .values()
+            .next_back()
+            .copied()
+            .flatten()
+            .map(|video| video.saturating_add(best_audio_size.unwrap_or(0)))
+            .or(info.filesize)
+            .or(info.filesize_approx)
+    } else {
+        top_single
+            .and_then(|(_, size)| *size)
+            .or(info.filesize)
+            .or(info.filesize_approx)
+    };
 
     out.push(MediaFormat {
         label: if has_ffmpeg {
@@ -356,5 +384,36 @@ mod tests {
             formats.get(1).map(|f| f.selector.as_str()),
             Some("best[height<=720][ext=webm]")
         );
+    }
+
+    #[test]
+    fn no_ffmpeg_omits_single_file_choice_when_only_separate_streams_exist() {
+        let info = RawInfo {
+            title: Some("Separate Streams".to_owned()),
+            ext: Some("mp4".to_owned()),
+            filesize: None,
+            filesize_approx: None,
+            formats: vec![
+                RawFormat {
+                    height: Some(1080),
+                    ext: Some("mp4".to_owned()),
+                    vcodec: Some("avc1".to_owned()),
+                    acodec: Some("none".to_owned()),
+                    filesize: Some(10_000_000),
+                    filesize_approx: None,
+                    tbr: Some(3000.0),
+                },
+                RawFormat {
+                    height: None,
+                    ext: Some("m4a".to_owned()),
+                    vcodec: Some("none".to_owned()),
+                    acodec: Some("mp4a".to_owned()),
+                    filesize: Some(1_000_000),
+                    filesize_approx: None,
+                    tbr: Some(128.0),
+                },
+            ],
+        };
+        assert_eq!(build_formats(&info, false), [] as [MediaFormat; 0]);
     }
 }
